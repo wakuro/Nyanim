@@ -1,0 +1,85 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Nyanim Windows x64 (Release)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - name: Préparer WebTorrent Windows x64
+        working-directory: server/streamer
+        shell: pwsh
+        run: |
+          npm ci --omit=dev --omit=optional --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem node_modules -Recurse -Filter '*.bare' -File | Remove-Item
+          node --test desktop.test.js video.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $runtime = Join-Path $env:RUNNER_TEMP 'nyanim-streamer'
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          $node = (Get-Command node.exe).Source
+          Copy-Item $node $runtime
+          Copy-Item (Join-Path (Split-Path $node) 'LICENSE') (Join-Path $runtime 'NODE-LICENSE')
+          Copy-Item package.json, server.js, video.js $runtime
+          Move-Item node_modules $runtime
+          "NYANIM_STREAMER_DIR=$runtime" >> $env:GITHUB_ENV
+      - uses: subosito/flutter-action@v2.23.0
+        with:
+          flutter-version: '3.47.4'
+          channel: stable
+          cache: true
+      - name: Compiler Nyanim
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart run build_runner build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NYANIM_TEST_RUNTIME = $env:NYANIM_STREAMER_DIR
+          flutter test --no-pub test/data/local_torrent_engine_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter build windows --release --no-pub --build-name=1.0.2 --build-number=$env:GITHUB_RUN_NUMBER
+      - name: Contrôler et archiver le build de test
+        working-directory: app
+        shell: pwsh
+        run: |
+          $bundle = 'build/windows/x64/runner/Release'
+          $runtime = Join-Path $bundle 'data/nyanim-streamer'
+          if (!(Test-Path "$bundle/Nyanim.exe") -or !(Test-Path "$runtime/server.js")) {
+            throw 'Le build Windows ou son moteur WebTorrent est absent.'
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-ChildItem (Join-Path $visualStudio 'VC/Redist/MSVC') -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Get-ChildItem (Join-Path $_.FullName 'x64') -ErrorAction SilentlyContinue -Directory -Filter 'Microsoft.VC*.CRT' } |
+            Select-Object -First 1
+          if (!$crt) { throw 'Le runtime Visual C++ x64 est absent.' }
+          Copy-Item (Join-Path $crt.FullName '*.dll') $bundle
+          Copy-Item (Join-Path $crt.FullName '*.dll') $runtime
+          $env:NYANIM_TEST_HELPER = (Resolve-Path "$runtime/node.exe").Path
+          $env:NYANIM_TEST_STREAMER = (Resolve-Path "$runtime/server.js").Path
+          Copy-Item ../server/streamer/desktop.test.js $env:NYANIM_STREAMER_DIR
+          node --test "$env:NYANIM_STREAMER_DIR/desktop.test.js"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path "$bundle/*" -DestinationPath "$env:RUNNER_TEMP/Nyanim-1.0.2-Windows-x64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/Nyanim-1.0.2-Windows-x64.zip
+          archive: false
+          if-no-files-found: error

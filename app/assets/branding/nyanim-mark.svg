@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000" role="img" aria-label="Nyanim — chat endormi sur une étagère">
+  <defs>
+    <mask id="cat-cutouts">
+      <rect width="1000" height="1000" fill="#FFFFFF" />
+      <path d="M 301,511 C 314,516 329,508 336,494" fill="none" stroke="#000000" stroke-width="9.5" stroke-linecap="round" />
+      <path d="M 371,454 C 386,448 394,435 392,420" fill="none" stroke="#000000" stroke-width="9.5" stroke-linecap="round" />
+      <path d="M 530,540 C 532,518 529,496 523,478" fill="none" stroke="#000000" stroke-width="11" stroke-linecap="round" />
+      <path d="M 562,539 C 553,514 562,486 600,481 C 642,476 680,492 726,484 C 750,480 765,470 774,456" fill="none" stroke="#000000" stroke-width="12" stroke-linecap="round" />
+    </mask>
+  </defs>
+  <g id="logo-mark" fill="#643E5B">
+    <path id="shelf-left" d="M 147,545 L 416,545 C 415,560 412,573 409,585 L 147,585 A 20,20 0 0,1 147,545 Z" />
+    <path id="shelf-right" d="M 535,545 L 853,545 A 20,20 0 0,1 853,585 L 522,585 C 528,572 533,559 535,545 Z" />
+    <path id="sleeping-cat" mask="url(#cat-cutouts)" d="
+      M 268,533
+      C 254,533 246,524 242,512
+      C 218,502 182,486 175,472
+      C 171,462 178,452 192,447
+      C 208,441 226,437 240,434
+      C 252,408 268,386 290,372
+      C 291,346 292,320 298,307
+      C 303,297 313,297 325,304
+      C 344,315 362,332 376,346
+      C 398,350 426,338 465,305
+      C 510,272 560,258 612,258
+      C 700,258 770,308 796,412
+      C 818,426 827,448 826,470
+      C 824,504 798,533 760,533
+      L 525,533
+      C 523,562 508,598 474,648
+      C 463,665 462,684 461,704
+      C 460,728 446,743 426,743
+      C 407,743 396,728 397,702
+      C 398,660 412,618 424,578
+      C 430,554 432,533 415,533
+      Z" />
+  </g>
+</svg>

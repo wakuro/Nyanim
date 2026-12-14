@@ -1,0 +1,144 @@
+# Anima — un seul conteneur.
+#
+# Postgres, Redis, PgBouncer, l'API et les deux workers tournent tous dans
+# la même image (voir docker/allinone/), supervisés par supervisord. Une
+# seule entrée dans Portainer, au prix de perdre la mise à jour indépendante
+# des images officielles et l'isolation des pannes entre composants —
+# voir docker-compose.prod.yml pour la topologie éclatée si ce compromis
+# cesse de convenir.
+#
+# Observabilité (Prometheus/Grafana/exporters) volontairement absente ici :
+# les embarquer dans le même conteneur aurait juste déplacé le problème
+# (chacun a sa propre config et ses propres données). Ils restent
+# disponibles séparément dans docker-compose.prod.yml au besoin.
+name: anima
+
+services:
+  anima:
+    build:
+      context: .
+      dockerfile: docker/allinone/Dockerfile
+    image: anima/all-in-one:${IMAGE_TAG:-latest}
+    environment:
+      ENVIRONMENT: prod
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      JWT_PRIVATE_KEY_PATH: /run/secrets/jwt/jwt_private.pem
+      JWT_PUBLIC_KEY_PATH: /run/secrets/jwt/jwt_public.pem
+      JWT_KEY_ID: ${JWT_KEY_ID:-anima-k1}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      FEED_ALLOWED_HOSTS: ${FEED_ALLOWED_HOSTS:-nyaa.si,www.nyaa.si}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: "true"
+      # Où atterrissent les illustrations choisies à la main. Sur le volume,
+      # jamais dans la couche image : le conteneur est jetable, ces fichiers
+      # ne le sont pas.
+      MEDIA_ROOT: /var/lib/anima/media
+      # Passerelle BitTorrent → HTTP : c'est elle qui rend un torrent lisible
+      # par mpv. `STREAMER_PUBLIC_URL` est l'adresse que le **lecteur**
+      # appellera — l'adresse interne ne lui est pas joignable, puisque c'est
+      # lui qui télécharge la vidéo, pas l'API.
+      # Surchargeable, et il faut qu'elle le soit : le nom de service ne
+      # vaut que si la passerelle partage le réseau de l'API. Lancée en
+      # réseau « host » — ce que sa charge BitTorrent justifie amplement —
+      # elle n'y est plus joignable que par une adresse, que seule la
+      # machine connaît. C'est le rôle du `.env`.
+      STREAMER_URL: ${STREAMER_URL:-http://streamer:8002}
+      STREAMER_PUBLIC_URL: ${STREAMER_PUBLIC_URL:-}
+      STREAMER_SECRET: ${STREAMER_SECRET:?STREAMER_SECRET est obligatoire}
+    volumes:
+      # Trois volumes : les données Postgres, Redis, et les illustrations
+      # rapatriées. Tout le reste (config PgBouncer, sockets) est régénéré à
+      # chaque démarrage.
+      #
+      # Les images choisies à la main sont la seule donnée du conteneur
+      # qu'aucune resynchronisation ne saurait reconstruire : TMDB peut
+      # retirer un fichier, et le choix, lui, a été fait une fois.
+      - anima_pgdata:/var/lib/anima/postgres
+      - anima_redisdata:/var/lib/anima/redis
+      - anima_media:/var/lib/anima/media
+      - ./secrets:/run/secrets/jwt:ro
+    ports:
+      # Pour une écoute locale : API_PORT_MAPPING=127.0.0.1:8000.
+      - "${API_PORT_MAPPING:-8000}:8000"
+    healthcheck:
+      # /ready interroge réellement Postgres et Redis à travers PgBouncer :
+      # une sonde qui répondrait 200 sans ça laisserait passer du trafic
+      # vers un conteneur dont la base ou le cache ne répond plus.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ready', timeout=4).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 45s
+    restart: unless-stopped
+    # Le temps qu'il faut à supervisord pour arrêter Postgres proprement
+    # (checkpoint) avant que Docker ne passe au SIGKILL.
+    stop_grace_period: 45s
+    deploy:
+      resources:
+        # À peu près la somme de ce qu'occupaient api + postgres + redis +
+        # pgbouncer + les deux workers séparément. À ajuster selon ce que le
+        # NAS a réellement de libre.
+        limits: {cpus: "4.0", memory: 5G}
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Passerelle BitTorrent → HTTP. Séparée du conteneur tout-en-un : c'est du
+  # Node, et son profil de charge — réseau soutenu, disque qui grossit — n'a
+  # rien à voir avec celui de l'API.
+  #
+  # Aucun transcodage : mpv lit nativement le MKV, le H.264 et le HEVC. On
+  # sert les octets tels quels en honorant les requêtes `Range`, sans quoi le
+  # déplacement dans la vidéo serait impossible.
+  #
+  # Le port est publié parce que le lecteur y accède en direct — faire
+  # transiter la vidéo par l'API doublerait la bande passante du NAS. D'où
+  # la signature du chemin de lecture : sinon, relais ouvert.
+  streamer:
+    build:
+      context: ./streamer
+      dockerfile: Dockerfile
+    image: anima/streamer:${IMAGE_TAG:-latest}
+    environment:
+      STREAMER_PORT: "8002"
+      STREAMER_SECRET: ${STREAMER_SECRET:?STREAMER_SECRET est obligatoire}
+      STREAMER_IDLE_MS: ${STREAMER_IDLE_MS:-900000}
+    volumes:
+      - anima_streamerdata:/data/torrents
+    # Réseau de l'hôte, et non un pont avec un port publié.
+    #
+    # BitTorrent va nettement mieux quand son port d'écoute est joignable de
+    # l'extérieur : derrière un NAT, la passerelle ne peut que composer les
+    # numéros, jamais décrocher — l'essaim se réduit aux pairs qu'elle
+    # atteint elle-même, et rejoindre une œuvre peu suivie s'en ressent.
+    #
+    # C'est aussi ce que la machine fait déjà : le proxy public et l'API
+    # visent tous deux l'adresse de l'hôte. Le fichier le dit désormais.
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits: {cpus: "1.5", memory: 1G}
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+volumes:
+  anima_pgdata:
+  anima_redisdata:
+  anima_media:
+  anima_streamerdata:
+
+networks:
+  default:
+    name: anima_net

@@ -1,0 +1,38 @@
+# Secrets — la clé privée JWT ne doit jamais être versionnée.
+secrets/
+*.pem
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+
+# Flutter / Dart
+app/.dart_tool/
+/app/build
+app/.flutter-plugins*
+app/ios/Pods/
+app/**/*.g.dart
+app/**/*.freezed.dart
+
+# Divers
+.DS_Store
+*.log
+.claude/
+
+# Dépendances de la passerelle de lecture (Node)
+server/streamer/node_modules/
+
+# Local à la machine — jamais versionné
+.anima-account
+*.sql
+!server/infra/postgres/init.sql
+docker-compose.override.yml

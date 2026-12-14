@@ -1,0 +1,647 @@
+import 'dart:async';
+
+import 'package:drift/drift.dart' show Value;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/result.dart';
+import '../../domain/entities/anime.dart';
+import '../../domain/entities/continue_watching.dart';
+import '../../domain/entities/episode.dart';
+import '../../domain/entities/simulcast_entry.dart';
+import '../../domain/entities/user.dart';
+import '../../domain/entities/user_anime_state.dart';
+import '../../domain/repositories/catalog_repository.dart';
+import '../../domain/repositories/settings_repository.dart';
+import '../../domain/repositories/sync_repository.dart';
+import '../../domain/version_policy.dart';
+import '../../domain/title_search.dart';
+import '../../features/player/skip_segments.dart';
+import '../local/daos/catalog_cache_dao.dart';
+import '../local/database.dart'
+    show CachedAnimesCompanion, CachedEpisodesCompanion;
+import '../local/local_torrent_engine.dart';
+import 'local_edits.dart';
+import 'metadata.dart';
+import 'nyaa.dart';
+import 'personal_api.dart';
+import 'plugins.dart';
+import 'source_accounts.dart';
+
+part 'catalog_enrichment.dart';
+
+const _unavailable = AppFailure(
+  code: 'source_unavailable',
+  message: 'Source indisponible. Vérifiez vos sources et votre connexion.',
+);
+const _mobile = AppFailure(
+  code: 'torrent_unsupported',
+  message: 'Le moteur torrent est disponible sur macOS et Windows. Sur cet appareil, ouvrez la fiche depuis une API Nyanim configurée pour la lecture.',
+);
+
+/// Chaque fournisseur peut échouer indépendamment (réseau ou schéma invalide).
+Future<T?> _optional<T>(Future<T> Function() work) async {
+  try {
+    return await work();
+  } on Exception {
+    return null;
+  } on TypeError {
+    return null;
+  } on AppFailure {
+    return null;
+  }
+}
+
+class _SearchRequest {
+  final first = Completer<Result<List<AnimeCard>, AppFailure>>();
+  late final Future<Result<List<SearchHit>, AppFailure>> all;
+
+  void publish(List<AnimeCard> cards) {
+    if (cards.isNotEmpty && !first.isCompleted) {
+      first.complete(Result.ok(cards));
+    }
+  }
+}
+
+class LocalCatalog
+    with LocalEdits
+    implements HomeRepository, CatalogRepository {
+  LocalCatalog({
+    required this.profileKey,
+    required this.cache,
+    required this.store,
+    required this.accounts,
+    required this.metadata,
+    required this.nyaa,
+    required this.settings,
+    required this.sync,
+  });
+
+  @override
+  final String profileKey;
+  @override
+  final CatalogCacheDao cache;
+  final PluginStore store;
+  final SourceAccounts accounts;
+  final MetadataClient metadata;
+  final NyaaClient nyaa;
+  final SettingsRepository settings;
+  final SyncRepository sync;
+  final _pending = <String, Future<Result<Anime, AppFailure>>>{};
+  final _searches = <String, _SearchRequest>{};
+  final _imports = <(String, int), Set<(String, String)>>{};
+  // Le fichier demandé peut appartenir à une instance différente de la fiche.
+  // Cette correspondance ne sort pas de la session de lecture locale.
+  final _routes = <(String, String), ({String episode, String origin})>{};
+  int _revision = 0;
+
+  Future<PersonalApi> _api(SourcePlugin plugin) async =>
+      PersonalApi(plugin, await accounts.client(plugin), cache);
+  Future<PersonalApi?> _owner(String id) async {
+    final list = await store.all();
+    final plugin = list
+        .where((p) => p.active && !p.isNyaa && id.startsWith('api:${p.id}:'))
+        .firstOrNull;
+    return plugin == null ? null : await _api(plugin);
+  }
+
+  /// La liste des tâches détermine l'ordre, indépendamment de la latence.
+  Future<Result<List<T>, AppFailure>> _merge<T>(
+    Future<List<T>> Function() main,
+    Future<List<T>> Function(PersonalApi) read,
+  ) async {
+    final plugins = await store.all();
+    final tasks = <Future<List<T>?>>[];
+    for (final plugin in plugins) {
+      if (plugin.isNyaa) {
+        tasks.add(_optional(main));
+      } else if (plugin.active) {
+        tasks.add(_optional(() async => read(await _api(plugin))));
+      }
+    }
+    final batches = (await Future.wait(tasks)).nonNulls;
+    if (batches.isEmpty) return const Result.err(_unavailable);
+    return Result.ok(batches.expand((b) => b).toList());
+  }
+
+  @override
+  Stream<List<HomeSection>> watchHomeSections() =>
+      cache.watchHomeSections().map(
+        (sections) => [
+          for (final section in sections)
+            if (section.key != 'nyaa' &&
+                !section.key.endsWith(':latest_episodes') &&
+                (section.key != 'latest_episodes' ||
+                    section.episodeNumbers.isNotEmpty))
+              section,
+        ],
+      );
+  @override
+  Stream<List<ContinueWatchingItem>> watchContinueWatching() =>
+      cache.watchContinueWatching(limit: null);
+
+  @override
+  Future<Result<List<HomeSection>, AppFailure>> refreshHome() async {
+    final revision = ++_revision;
+    final result = await _merge(metadata.home, (api) => api.home());
+    final sections = result.valueOrNull;
+    if (sections == null || revision != _revision) return result;
+    if (sections.isNotEmpty) await cache.replaceHomeSections(sections);
+    if ((await store.all()).any((p) => p.isNyaa && p.active)) {
+      unawaited(_optional(nyaa.latest));
+    }
+    return result;
+  }
+
+  @override
+  Future<Result<Anime, AppFailure>> getAnime(String animeId) =>
+      _pending.putIfAbsent(
+        animeId,
+        () => _detail(animeId).whenComplete(() {
+          _pending.remove(animeId);
+        }),
+      );
+
+  Future<Result<Anime, AppFailure>> _detail(String id) async {
+    final portable = id.startsWith('tmdb:');
+    final previous = portable ? await cache.getAnime(id, original: true) : null;
+    final fresh = await _optional(() async {
+      if (id.startsWith('api:')) {
+        final api = await _owner(id);
+        if (api == null) throw _unavailable;
+        return api.detail(id);
+      }
+      if (portable) {
+        for (final plugin in await store.all()) {
+          if (!plugin.active || plugin.isNyaa) continue;
+          final match = await _optional(
+            () async => (await _api(plugin)).detail(id),
+          );
+          if (match != null && match.episodes.isNotEmpty) return match;
+        }
+      }
+      return metadata.detail(id);
+    });
+    final anime = fresh ?? previous ?? await cache.getAnime(id, original: true);
+    if (anime == null) return const Result.err(_unavailable);
+    final edited = await applyEdits(
+      anime,
+      previous: fresh == null ? null : previous,
+    );
+    return cache.transaction(() async {
+      final edit = (await getAnimeOverride(id)).valueOrNull;
+      await cache.upsertAnime(edited, edit: edit);
+      final stored = await cache.getAnime(id);
+      return Result.ok(stored == null ? edited : await applyEdits(stored));
+    });
+  }
+
+  @override
+  Future<Result<void, AppFailure>> cacheMissingCards(List<String> ids) async {
+    final existing = await cache.cachedCardIds(ids);
+    final missing = ids.toSet().difference(existing).toList();
+    var failed = false;
+    for (var i = 0; i < missing.length; i += 3) {
+      final group = await Future.wait(missing.skip(i).take(3).map(getAnime));
+      if (group.any((result) => result.isErr)) failed = true;
+    }
+    return failed ? const Result.err(_unavailable) : const Result.ok(null);
+  }
+
+  @override
+  Future<Result<List<SearchHit>, AppFailure>> searchEverywhere(String query) =>
+      _request(query).all;
+
+  _SearchRequest _request(String query) {
+    final term = query.trim();
+    return _searches.putIfAbsent(term, () {
+      final request = _SearchRequest();
+      request.all = _search(term, request)
+          .then((result) {
+            if (!request.first.isCompleted) {
+              request.first.complete(
+                result.map(
+                  (hits) => hits
+                      .where((h) => h.isCatalogued)
+                      .map((h) => h.toCard())
+                      .toList(),
+                ),
+              );
+            }
+            return result;
+          })
+          .whenComplete(() {
+            if (!request.first.isCompleted) {
+              request.first.complete(const Result.err(_unavailable));
+            }
+            _searches.remove(term);
+          });
+      return request;
+    });
+  }
+
+  Future<Result<List<SearchHit>, AppFailure>> _search(
+    String query,
+    _SearchRequest request,
+  ) async {
+    if (query.trim().isEmpty) return const Result.ok([]);
+    final result = await _merge(() => _searchPublic(query, request), (
+      api,
+    ) async {
+      final hits = await api.search(query.trim());
+      request.publish(
+        hits.where((h) => h.isCatalogued).map((h) => h.toCard()).toList(),
+      );
+      for (final hit in hits.where((h) => !h.isCatalogued)) {
+        (_imports[(hit.mediaType, hit.tmdbId!)] ??= {}).add((
+          api.plugin.id,
+          api.plugin.url!,
+        ));
+      }
+      while (_imports.length > 1024) {
+        _imports.remove(_imports.keys.first);
+      }
+      return hits;
+    });
+    final hits = result.valueOrNull;
+    if (hits == null) {
+      final cached = (await cache.watchCardIndex().first).values.where(
+        TitleSearch(query).matches,
+      );
+      return cached.isEmpty ? result : Result.ok(cached.map(_hit).toList());
+    }
+    final seen = <String>{};
+    final unique =
+        [
+              ...hits.where((h) => h.isCatalogued),
+              ...hits.where((h) => !h.isCatalogued),
+            ]
+            .where(
+              (hit) => seen.add(
+                hit.tmdbId == null
+                    ? hit.animeId!
+                    : 'tmdb:${hit.mediaType}:${hit.tmdbId}',
+              ),
+            )
+            .toList();
+    await cache.upsertCards([
+      for (final hit in unique)
+        if (hit.isCatalogued && !hit.animeId!.startsWith('anilist:'))
+          hit.toCard(),
+    ], fromSearch: true);
+    return Result.ok(unique);
+  }
+
+  Future<List<SearchHit>> _searchPublic(
+    String query,
+    _SearchRequest request,
+  ) async {
+    final search = TitleSearch(query);
+    final cards = await metadata.search(query);
+    await cache.upsertCards(cards, fromSearch: true);
+    request.publish(cards);
+    bool exact(AnimeCard c) => [
+      c.canonicalTitle,
+      c.titleRomaji,
+      c.titleEnglish,
+      c.titleNative,
+      c.titleFr,
+    ].nonNulls.any(search.closeTitle);
+    if (cards.any(exact)) return cards.map(_hit).toList();
+    final words = TitleSearch.words(query);
+    final active = (await store.all()).any((p) => p.isNyaa && p.active);
+    final guesses = active && words.isNotEmpty
+        ? await _optional(
+            () => nyaa.discover(query).timeout(const Duration(seconds: 4)),
+          )
+        : null;
+    final terms = {...?guesses}
+      ..removeWhere((s) => s.toLowerCase() == query.toLowerCase());
+    if (terms.isEmpty &&
+        words.length > 1 &&
+        (cards.isEmpty || cards.every((c) => c.isMovie))) {
+      terms.addAll([words.last, words.first]);
+    }
+    final more = await Future.wait(
+      terms.take(2).map((s) async {
+        final found = await _optional(() => metadata.search(s));
+        final match = TitleSearch(s);
+        return (found ?? const <AnimeCard>[]).where(
+          (c) => exact(c) || (guesses?.contains(s) == true && match.matches(c)),
+        );
+      }),
+    );
+    final extra = more.expand((batch) => batch).toList();
+    await cache.upsertCards(extra, fromSearch: true);
+    request.publish(extra);
+    return [
+      ...extra.where((c) => !c.isMovie),
+      ...cards,
+      ...extra.where((c) => c.isMovie),
+    ].map(_hit).toList();
+  }
+
+  SearchHit _hit(AnimeCard c) => SearchHit(
+    title: c.displayTitle,
+    animeId: c.id,
+    tmdbId: c.tmdbId,
+    mediaType: c.mediaType ?? (c.isMovie ? 'movie' : 'tv'),
+    titleRomaji: c.titleRomaji,
+    year: c.seasonYear,
+    coverImageUrl: c.coverImageUrl,
+    bannerImageUrl: c.bannerImageUrl,
+    logoImageUrl: c.logoImageUrl,
+    colorHex: c.colorHex,
+    kind: c.kind,
+    status: c.status,
+    averageScore: c.averageScore,
+  );
+
+  @override
+  Future<Result<List<AnimeCard>, AppFailure>> search(String query) =>
+      _request(query).first.future;
+
+  @override
+  Future<Result<AnimeCard, AppFailure>> importAnime(
+    int tmdbId, {
+    String mediaType = 'tv',
+  }) async {
+    final candidates = _imports[(mediaType, tmdbId)];
+    if (candidates != null) {
+      for (final plugin in await store.all()) {
+        if (!plugin.active || !candidates.contains((plugin.id, plugin.url))) {
+          continue;
+        }
+        final imported = await _optional(
+          () async => (await _api(plugin)).importCard(tmdbId, mediaType),
+        );
+        if (imported == null) continue;
+        await cache.upsertCards([imported]);
+        return Result.ok(imported);
+      }
+      return const Result.err(_unavailable);
+    }
+    final id = 'tmdb:$mediaType:$tmdbId';
+    await getAnime(id);
+    final card = await cache.getCard(id);
+    return card == null ? const Result.err(_unavailable) : Result.ok(card);
+  }
+
+  @override
+  Future<Result<List<SimulcastEntry>, AppFailure>> getSimulcast() async {
+    final result = await _merge(metadata.schedule, (api) => api.schedule());
+    final rows = result.valueOrNull;
+    if (rows != null) {
+      rows.sort((a, b) => a.airsAt.compareTo(b.airsAt));
+      await cache.upsertCards(rows.map((e) => e.anime).toList());
+    }
+    return result;
+  }
+
+  @override
+  Future<Result<EpisodeSources, AppFailure>> getEpisodeSources(
+    String episodeId, {
+    Future<void>? untilCancelled,
+  }) async {
+    const cancelled = Result<EpisodeSources, AppFailure>.err(
+      AppFailure(
+        code: 'episode_source_search_cancelled',
+        message: 'Recherche annulée.',
+      ),
+    );
+    var stopped = false;
+    final cancellation = untilCancelled?.then((_) {
+      stopped = true;
+      return <EpisodeSources?>[];
+    });
+    final db = store.db;
+    final cached = await (db.select(
+      db.cachedEpisodes,
+    )..where((t) => t.id.equals(episodeId))).getSingleOrNull();
+    if (stopped) return cancelled;
+    final id =
+        cached?.animeId ??
+        RegExp(r'^(.+):s\d+:e\d+$').firstMatch(episodeId)?.group(1);
+    if (id == null) return const Result.err(_unavailable);
+    final anime =
+        await cache.getAnime(id, onlyEpisode: episodeId) ??
+        (await getAnime(id)).valueOrNull;
+    final episode = anime?.episodes.where((e) => e.id == episodeId).firstOrNull;
+    if (anime == null || episode == null) return const Result.err(_unavailable);
+    final preferences =
+        (await settings.getPreferences()).valueOrNull ?? const Preferences();
+    final active = (await store.all()).where((p) => p.active).toList();
+    if (stopped) return cancelled;
+    Future<EpisodeReference?> identify() async {
+      if (id.startsWith('anilist:')) return metadata.reference(episodeId);
+      final type = anime.mediaType;
+      final tmdb = anime.tmdbId;
+      if (tmdb == null ||
+          tmdb <= 0 ||
+          type == null ||
+          !['tv', 'movie'].contains(type)) {
+        return null;
+      }
+      return (
+        tmdb: tmdb,
+        type: type,
+        season: episode.seasonNumber,
+        episode: episode.episodeNumber,
+      );
+    }
+
+    Future<EpisodeReference?>? reference;
+    final tasks = <Future<EpisodeSources?>>[];
+    AppFailure? failure;
+    for (final plugin in active) {
+      if (plugin.isNyaa) {
+        if (LocalTorrentEngine.supported) {
+          tasks.add(_optional(() => _nyaaSources(anime, episode, preferences)));
+        } else {
+          failure = _mobile;
+        }
+      } else {
+        tasks.add(
+          _optional<EpisodeSources?>(() async {
+            try {
+              final api = await _api(plugin);
+              var target = id.startsWith('tmdb:')
+                  ? await api.alias(episodeId) ?? episodeId
+                  : episodeId;
+              if (stopped) return null;
+              if (!target.startsWith(api.prefix)) {
+                final key = await (reference ??= identify());
+                if (key == null || stopped) return null;
+                final match = await api.matchEpisode(
+                  anime.titleRomaji ?? anime.canonicalTitle,
+                  key,
+                  untilCancelled: untilCancelled,
+                );
+                if (match == null || stopped) return null;
+                target = match;
+              }
+              final batch = await api.sources(target, untilCancelled);
+              if (stopped) return null;
+              for (final source in [
+                if (batch.defaultSource != null) batch.defaultSource!,
+                ...batch.sourcesByResolution.values.expand((e) => e),
+              ]) {
+                _routes[(episodeId, source.id)] = (
+                  episode: target,
+                  origin: plugin.url!,
+                );
+              }
+              while (_routes.length > 1024) {
+                _routes.remove(_routes.keys.first);
+              }
+              return batch;
+            } on AppFailure catch (error) {
+              if (failure?.code != 'episode_source_search_pending') {
+                failure = error;
+              }
+              rethrow;
+            }
+          }),
+        );
+      }
+    }
+    // Les flux RSS peuvent aussi être attendus par une autre fiche. Une
+    // annulation libère ce lecteur sans annuler leur requête partagée.
+    final batches = (await Future.any([Future.wait(tasks), ?cancellation]))
+        .nonNulls;
+    if (stopped) return cancelled;
+    if (batches.isEmpty) return Result.err(failure ?? _unavailable);
+    // Seul le moteur local utilise ces coordonnées pour choisir un fichier du lot.
+    final local = batches
+        .where((b) => b.defaultSource?.id.startsWith('nyaa:') == true)
+        .firstOrNull;
+    final versions = selectVersions(
+      episodeId: episodeId,
+      season: local?.seasonNumber ?? episode.seasonNumber,
+      episode: local?.episodeNumber ?? episode.episodeNumber,
+      absolute: local?.absoluteNumber,
+      sources: batches.expand((batch) => batch.candidates),
+      preferences: preferences,
+    );
+    if (versions.defaultSource == null &&
+        failure != null &&
+        failure!.code != _mobile.code) {
+      return Result.err(failure!);
+    }
+    return Result.ok(versions);
+  }
+
+  @override
+  Future<Result<EpisodeStream, AppFailure>> prepareStream(
+    String episodeId, {
+    String? releaseId,
+    int? fileIndex,
+    double? position,
+  }) async {
+    final route = _routes[(episodeId, releaseId ?? '')];
+    final target = route?.episode ?? episodeId;
+    final api = await _owner(target);
+    if (api == null || (route != null && route.origin != api.plugin.url)) {
+      return const Result.err(_unavailable);
+    }
+    return await _optional(
+          () => api.stream(target, releaseId, fileIndex, position),
+        ) ??
+        const Result.err(_unavailable);
+  }
+
+  @override
+  Future<Result<List<SkipSegment>, AppFailure>> getEpisodeSkips(
+    String episodeId,
+  ) async {
+    final api = await _owner(episodeId);
+    if (api == null) return const Result.ok([]);
+    return api.repository.getEpisodeSkips(
+      episodeId.substring(api.prefix.length),
+    );
+  }
+
+  @override
+  Future<Result<int, AppFailure>> setAnimeWatched(
+    String animeId, {
+    required bool watched,
+    int? seasonNumber,
+  }) async {
+    final anime =
+        await cache.getAnime(animeId) ?? (await getAnime(animeId)).valueOrNull;
+    if (anime == null) return const Result.err(_unavailable);
+    final episodes = anime.episodes.where(
+      (e) => seasonNumber == null || e.seasonNumber == seasonNumber,
+    );
+    final now = DateTime.now().toUtc();
+    await store.db.transaction(() async {
+      for (final e in episodes) {
+        await sync.upsertEpisodeProgress(
+          UserEpisodeProgress(
+            episodeId: e.id,
+            animeId: animeId,
+            updatedAt: now,
+            durationSeconds: e.durationSeconds,
+            isCompleted: watched,
+            completedAt: watched ? now : null,
+            isDeleted: !watched,
+          ),
+        );
+      }
+    });
+    return Result.ok(episodes.length);
+  }
+
+  @override
+  Future<Result<TasteSelection, AppFailure>> getTaste() async {
+    final prefs = await SharedPreferences.getInstance();
+    final ids = prefs.getStringList('local.taste.$profileKey') ?? [];
+    final index = await cache.watchCardIndex().first;
+    List<AnimeCard> cards(String sign) => ids
+        .where((id) => id.startsWith(sign))
+        .map((id) => index[id.substring(1)])
+        .nonNulls
+        .toList();
+    return Result.ok(TasteSelection(loved: cards('+'), disliked: cards('-')));
+  }
+
+  @override
+  Future<Result<TasteSelection, AppFailure>> setTaste({
+    required List<String> lovedIds,
+    required List<String> dislikedIds,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = await prefs.setStringList('local.taste.$profileKey', [
+      for (final id in lovedIds) '+$id',
+      for (final id in dislikedIds) '-$id',
+    ]);
+    if (!saved) {
+      return Result.err(
+        AppFailure.unknown(
+          'Impossible de conserver les goûts sur cet appareil.',
+        ),
+      );
+    }
+    return getTaste();
+  }
+
+  @override
+  Future<Result<List<TasteSuggestion>, AppFailure>> searchTaste(
+    String query,
+  ) async => (await searchEverywhere(query)).map(
+    (hits) => [
+      for (final h in hits)
+        if (h.isCatalogued || h.mediaType == 'tv')
+          TasteSuggestion(
+            tmdbId: h.tmdbId ?? 0,
+            title: h.title,
+            animeId: h.animeId,
+            year: h.year,
+            coverImageUrl: h.coverImageUrl,
+          ),
+    ],
+  );
+
+  @override
+  Future<Result<AnimeCard, AppFailure>> pickTaste(int tmdbId) =>
+      importAnime(tmdbId);
+}

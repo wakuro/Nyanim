@@ -1,0 +1,741 @@
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math' as math;
+
+import 'package:dio/dio.dart';
+import 'package:html/dom.dart' show Document;
+import 'package:html/parser.dart' as html;
+import 'package:pool/pool.dart';
+
+import '../../domain/entities/anime.dart';
+import '../../domain/entities/episode.dart';
+import '../../domain/entities/simulcast_entry.dart';
+import '../../domain/repositories/catalog_repository.dart';
+
+part 'artwork.dart';
+part 'season_index.dart';
+
+typedef _Json = Map<String, dynamic>;
+typedef EpisodeReference = ({int tmdb, String type, int season, int episode});
+
+/// Le Dio de contenu est fourni sans session ni jeton de compte.
+class MetadataClient {
+  MetadataClient(this._dio);
+
+  final Dio _dio;
+  final _mappings = _Recent<String, _Json>(16);
+  final _seasons = _Recent<(int, int), Map<int, EpisodeText>>(8);
+  final _artwork = _Recent<String, PublicArtwork>(64);
+  final _pages = Pool(3);
+  late final _index = _SeasonIndex(_dio);
+
+  Future<_Json> _mapping(String number) => _mappings.read(number, () async {
+    final response = await _dio.get<Object?>(
+      'https://api.ani.zip/mappings',
+      queryParameters: {'anilist_id': number},
+    );
+    final body = response.data;
+    if (body is! _Json ||
+        body['mappings'] is! _Json ||
+        body['mappings']['anilist_id'].toString() != number) {
+      throw const FormatException('Correspondance ani.zip invalide');
+    }
+    return body;
+  });
+
+  /// La numérotation AniList est propre à chaque fiche, y compris les suites.
+  /// Ne pas demander arbitrairement S01E01 à une autre source.
+  Future<BroadcastNumbering?> numbering(String id) async {
+    final match = RegExp(r'^anilist:([1-9]\d*):s1:e([1-9]\d*)$').firstMatch(id);
+    if (match == null) return null;
+    final body = await _mapping(match[1]!);
+    final map = body['mappings'];
+    final row = body['episodes']?[match[2]];
+    if (map['type'] != 'TV' ||
+        row is! _Json ||
+        _positive(row['tvdbShowId']) == null ||
+        row['tvdbShowId'] != map['thetvdb_id']) {
+      return null;
+    }
+    final season = _positive(row['seasonNumber']);
+    final episode = _positive(row['episodeNumber']);
+    final absolute = _positive(row['absoluteEpisodeNumber']);
+    if (season == null || episode == null) return null;
+    return (
+      season: season,
+      episode: episode,
+      absolute: absolute != null && absolute >= episode ? absolute : null,
+    );
+  }
+
+  Future<EpisodeReference?> reference(String id) async {
+    final match = RegExp(r'^anilist:([1-9]\d*):s1:e([1-9]\d*)$').firstMatch(id);
+    if (match == null) return null;
+    final _Json body;
+    try {
+      body = await _mapping(match[1]!);
+    } on FormatException {
+      return null;
+    }
+    final mapping = body['mappings'];
+    final tmdb = int.tryParse(mapping['themoviedb_id'].toString());
+    if (tmdb == null && mapping['type'] == 'TV') {
+      final clipsByNumber = await clips('anilist:${match[1]}');
+      return clipsByNumber[int.tryParse(match[2]!)]?.reference;
+    }
+    if (tmdb == null || tmdb <= 0) return null;
+    if (mapping['type'] == 'MOVIE' && match[2] == '1') {
+      return (tmdb: tmdb, type: 'movie', season: 1, episode: 1);
+    }
+    final row = body['episodes']?[match[2]];
+    if (mapping['type'] != 'TV' || row is! _Json) return null;
+    final season = _positive(row['seasonNumber']);
+    final episode = _positive(row['episodeNumber']);
+    if (season == null || episode == null) return null;
+    return (tmdb: tmdb, type: 'tv', season: season, episode: episode);
+  }
+
+  Future<String> _page(String path) async {
+    Future<Response<String>> request(String target) => _dio.get<String>(
+      'https://www.themoviedb.org$target',
+      queryParameters: {'language': 'fr-FR'},
+      options: Options(
+        responseType: ResponseType.plain,
+        followRedirects: false,
+        validateStatus: (code) => code == 200 || _redirects.contains(code),
+      ),
+    );
+    var response = await request(path);
+    if (_redirects.contains(response.statusCode)) {
+      final location = response.headers.value('location');
+      final target = location == null
+          ? null
+          : response.requestOptions.uri.resolve(location);
+      if (!_samePage(target, path)) {
+        throw const FormatException('Redirection TMDB inattendue');
+      }
+      response = await request(target!.path);
+      if (response.statusCode != 200) {
+        throw const FormatException('Redirection TMDB répétée');
+      }
+    }
+    final text = response.data;
+    if (text == null || text.length > 4000000) {
+      throw const FormatException('Page TMDB invalide');
+    }
+    return text;
+  }
+
+  Future<PublicArtwork?> artwork(String id, {required bool movie}) async {
+    final type = movie ? 'movie' : 'tv';
+    final key = RegExp(r'^(anilist|tmdb:movie|tmdb:tv):([1-9]\d*)$')
+        .firstMatch(id);
+    if (key == null) return null;
+    try {
+      return await _artwork.read(
+        '$id:$type',
+        () => _pages.withResource(() async {
+          _Json? body;
+          var number = int.parse(key[2]!);
+          if (key[1] == 'anilist') {
+            try {
+              body = await _mapping(key[2]!);
+            } on DioException {
+              // Une indisponibilité d’ani.zip ne bloque pas une fiche indexée.
+            }
+            final map = body?['mappings'] as _Json?;
+            if (map != null && map['type'] != type.toUpperCase()) {
+              throw const FormatException('Type inattendu');
+            }
+            number =
+                int.tryParse('${map?['themoviedb_id']}') ??
+                (await _index.find(number, type, map))?.tmdb ??
+                0;
+          } else if (key[1] != 'tmdb:$type') {
+            throw const FormatException('Type inattendu');
+          }
+          final images =
+              (body?['images'] as List?)?.whereType<_Json>() ?? const [];
+          String? image(String kind) => images
+              .where((i) => i['coverType'] == kind)
+              .map((i) => _tvdb(i['url']))
+              .nonNulls
+              .firstOrNull;
+          final fallback = PublicArtwork(
+            title: _text(body?['titles']?['fr']),
+            banner: image('Fanart'),
+            logo: image('Clearlogo'),
+          );
+          if (number <= 0) return fallback;
+          final path = '/$type/$number/images/backdrops';
+          try {
+            final source = await _page(path);
+            return await _parseArtwork(source, path, fallback);
+          } on Exception {
+            return fallback;
+          }
+        }),
+      );
+    } on Exception {
+      return null;
+    }
+  }
+
+  Future<Map<int, EpisodeClip>> clips(
+    String id, {
+    bool resolveSeason = true,
+  }) async {
+    final key = RegExp(r'^anilist:([1-9]\d*)$').firstMatch(id);
+    if (key == null) return const {};
+    final data = await _mapping(key[1]!);
+    final mapping = data['mappings'];
+    final rows = data['episodes'];
+    if (mapping['type'] != 'TV' || rows is! _Json) return const {};
+    final tmdb = int.tryParse('${mapping['themoviedb_id']}');
+    final link = tmdb == null && resolveSeason
+        ? await _index.find(int.parse(key[1]!), 'tv', mapping)
+        : null;
+    final result = <int, EpisodeClip>{};
+    for (final entry in rows.entries) {
+      final n = int.tryParse(entry.key);
+      final row = entry.value;
+      if (n == null || n <= 0 || row is! _Json) continue;
+      final season = _positive(row['seasonNumber']);
+      final episode = _positive(row['episodeNumber']);
+      final titles = row['title'];
+      result[n] = (
+        title: titles is _Json
+            ? _text(titles['fr'])?.replaceAll('`', "'")
+            : null,
+        image: _tvdb(row['image']),
+        reference: tmdb != null && tmdb > 0 && season != null && episode != null
+            ? (tmdb: tmdb, type: 'tv', season: season, episode: episode)
+            : link?.episode(n, season, episode),
+      );
+    }
+    return result;
+  }
+
+  final _seasonPages = Pool(2);
+  Future<Map<int, EpisodeText>> season(int tmdb, int season) => _seasons.read(
+    (tmdb, season),
+    () => _seasonPages.withResource(() async {
+      final path = '/tv/$tmdb/season/$season';
+      final source = await _page(path);
+      return _parseSeason(source, path);
+    }),
+  );
+
+  Future<_Json> _query(String query, _Json variables) async {
+    final response = await _dio.post<Object?>(
+      'https://graphql.anilist.co',
+      data: {'query': '$query\n$_cardFragment', 'variables': variables},
+    );
+    final body = response.data;
+    if (body is! _Json || body['errors'] != null || body['data'] is! _Json) {
+      throw const FormatException('Réponse AniList invalide');
+    }
+    return body['data'] as _Json;
+  }
+
+  Future<({List<AnimeCard> items, bool hasNext})> categoryPage(
+    String key,
+    int page,
+  ) async {
+    if (page < 1) throw ArgumentError.value(page);
+    final now = DateTime.now();
+    final filter = switch (key) {
+      'top_month' => 'format_not: MUSIC, sort: TRENDING_DESC',
+      'current_season' =>
+        'seasonYear: ${now.year}, season: ${_quarter(now)}, format_in: [TV, TV_SHORT, ONA], sort: POPULARITY_DESC',
+      'movies' => 'format: MOVIE, status: FINISHED, sort: POPULARITY_DESC',
+      _ => throw ArgumentError.value(key),
+    };
+    final data = await _query(_category.replaceFirst('FILTER', filter), {
+      'page': page,
+      'size': key == 'top_month' ? 10 : 20,
+    });
+    final result = data['Page'];
+    final rows = _rows(result, 'media');
+    return (
+      items: _cards(rows),
+      hasNext: rows.isNotEmpty && result['pageInfo']?['hasNextPage'] == true,
+    );
+  }
+
+  String _quarter(DateTime now) =>
+      const ['WINTER', 'SPRING', 'SUMMER', 'FALL'][(now.month - 1) ~/ 3];
+
+  Future<List<HomeSection>> home() async {
+    final now = DateTime.now();
+    final season = _quarter(now);
+    final since = _seconds(now.subtract(const Duration(days: 7)));
+    final data = await _query(_home, {
+      'year': now.year,
+      'season': season,
+      'since': since,
+      'now': _seconds(now),
+    });
+    // Ne pas limiter les séries suivies aux vingt premières affiches du rail.
+    final latest = <String, ({AnimeCard card, int episode, int at})>{};
+    var calendar = data['latest_episodes'];
+    final entries = _rows(calendar, 'airingSchedules').toList();
+    for (
+      var page = 2;
+      page <= 10 && calendar['pageInfo']?['hasNextPage'] == true;
+      page++
+    ) {
+      try {
+        calendar = (await _query(_airings, {
+          'page': page,
+          'since': since,
+          'now': _seconds(now),
+        }))['latest_episodes'];
+        final more = _rows(calendar, 'airingSchedules');
+        if (more.isEmpty) break;
+        entries.addAll(more);
+      } on Exception {
+        // Conserver les résultats déjà reçus si une page devient indisponible.
+        break;
+      }
+    }
+    for (final row in entries) {
+      final media = row['media'];
+      final episode = _positive(row['episode']);
+      final at = _positive(row['airingAt']);
+      if (media is! _Json ||
+          episode == null ||
+          at == null ||
+          at <= since ||
+          at > _seconds(now) ||
+          !const {'TV', 'TV_SHORT', 'ONA'}.contains(media['format'])) {
+        continue;
+      }
+      final card = _card(media);
+      if (card == null ||
+          (card.episodeCount != null && episode > card.episodeCount!)) {
+        continue;
+      }
+      // Une série longue reste éligible. Un final récent reste visible même
+      // après le passage au statut FINISHED, mais pas une ancienne rediffusion.
+      final thisSeason =
+          media['seasonYear'] == now.year && media['season'] == season;
+      final end = media['endDate'];
+      final ended = switch (end) {
+        {'year': final int y, 'month': final int m, 'day': final int d} =>
+          DateTime.utc(y, m, d),
+        _ => null,
+      };
+      final recentFinal = ended == null
+          ? thisSeason
+          : ended.difference(_time(at)!.toUtc()).inHours.abs() <= 36;
+      if (card.status != 'releasing' &&
+          !(recentFinal &&
+              card.status == 'finished' &&
+              (card.episodeCount == null || episode == card.episodeCount))) {
+        continue;
+      }
+      final next = _positive(media['nextAiringEpisode']?['episode']);
+      if (next != null && episode != next - 1) continue;
+      final previous = latest[card.id];
+      if (previous == null ||
+          episode > previous.episode ||
+          (episode == previous.episode && at > previous.at)) {
+        latest[card.id] = (card: card, episode: episode, at: at);
+      }
+    }
+    final aired = latest.values.toList()..sort((a, b) => b.at.compareTo(a.at));
+    return [
+      HomeSection(
+        key: 'top_month',
+        title: 'Top 10 des tendances',
+        items: _cards(_rows(data['top_month'], 'media')),
+      ),
+      HomeSection(
+        key: 'latest_episodes',
+        title: 'Derniers épisodes sortis',
+        items: [for (final item in aired) item.card],
+        episodeNumbers: {for (final item in aired) item.card.id: item.episode},
+        airedAt: {
+          for (final item in aired) item.card.id: _time(item.at)!.toUtc(),
+        },
+      ),
+      HomeSection(
+        key: 'current_season',
+        title: 'Animés de la saison',
+        items: _cards(_rows(data['current_season'], 'media')),
+      ),
+      HomeSection(
+        key: 'movies',
+        title: 'Films populaires',
+        items: _cards(_rows(data['movies'], 'media')),
+      ),
+    ].where((s) => s.items.isNotEmpty).toList();
+  }
+
+  Future<List<AnimeCard>> search(String query) async {
+    final search = query.trim();
+    if (search.isEmpty) return const [];
+    final data = await _query(_search, {'search': search});
+    return _cards(_rows(data['Page'], 'media'));
+  }
+
+  Future<Anime> detail(String id) async {
+    final key = RegExp(r'^(anilist|tmdb:movie|tmdb:tv):([1-9]\d*)$')
+        .firstMatch(id);
+    final number = int.tryParse(key?.group(2) ?? '');
+    if (number == null || number > 0x7fffffff) {
+      throw const FormatException('Identifiant de fiche invalide');
+    }
+    final legacy = key!.group(1) != 'anilist';
+    final movie = key.group(1) == 'tmdb:movie';
+    var anilistId = number;
+    String? titleFr;
+    _Json? coordinates;
+    if (legacy) {
+      // Les espaces TV et cinéma de TMDB se recouvrent. On conserve la clé
+      // de suivi et on refuse toute association fondée sur le seul titre.
+      final response = await _dio.get<Object?>(
+        'https://api.ani.zip/mappings',
+        queryParameters: {'themoviedb_id': number},
+      );
+      final body = response.data;
+      if (body is! _Json) {
+        throw const FormatException('Réponse ani.zip invalide');
+      }
+      final mapping = body['mappings'];
+      if (mapping is! _Json ||
+          mapping['themoviedb_id'].toString() != '$number' ||
+          mapping['type'] != (movie ? 'MOVIE' : 'TV') ||
+          _positive(mapping['anilist_id']) == null) {
+        throw const FormatException('Correspondance TMDB indisponible');
+      }
+      anilistId = mapping['anilist_id'] as int;
+      titleFr = _text(body['titles']?['fr']);
+      if (!movie) coordinates = body['episodes'] as _Json? ?? const {};
+    }
+    final data = await _query(_detail, {
+      'id': anilistId,
+      'now': _seconds(DateTime.now()),
+    });
+    final media = data['Media'];
+    final card = media is _Json ? _card(media) : null;
+    if (card == null ||
+        media['id'] != anilistId ||
+        (legacy && card.isMovie != movie)) {
+      throw const FormatException('Fiche AniList introuvable');
+    }
+    final recent = data['Page'] == null
+        ? const <_Json>[]
+        : _rows(data['Page'], 'airingSchedules');
+    final next = media['nextAiringEpisode'] as _Json?;
+    final episodes = _episodes(
+      id,
+      card,
+      media,
+      recent,
+      _positive(next?['episode']),
+      coordinates,
+    );
+    final seasons = <int, int>{};
+    for (final e in episodes) {
+      seasons.update(e.seasonNumber, (n) => n + 1, ifAbsent: () => 1);
+    }
+    final count =
+        card.episodeCount ?? (episodes.isEmpty ? null : episodes.length);
+    return Anime(
+      id: id,
+      tmdbId: legacy ? number : null,
+      canonicalTitle: titleFr ?? card.canonicalTitle,
+      titleFr: titleFr,
+      titleRomaji: card.titleRomaji,
+      titleEnglish: card.titleEnglish,
+      titleNative: card.titleNative,
+      kind: card.kind,
+      mediaType: card.mediaType,
+      status: card.status,
+      synopsis: card.synopsis,
+      genres: card.genres,
+      coverImageUrl: card.coverImageUrl,
+      bannerImageUrl: card.bannerImageUrl,
+      colorHex: card.colorHex,
+      averageScore: card.averageScore,
+      seasonYear: card.seasonYear,
+      seasonName: _text(media['season'])?.toLowerCase(),
+      externalPopularity: _positive(media['popularity']),
+      studios: [
+        for (final studio in media['studios']?['nodes'] ?? const [])
+          if (_text(studio?['name']) case final name?) name,
+      ],
+      nextAiringAt: _time(next?['airingAt']),
+      episodeRunTime: [?card.durationMinutes],
+      numberOfEpisodes: count,
+      numberOfSeasons: coordinates == null ? 1 : seasons.length,
+      seasons: coordinates == null
+          ? [AnimeSeasonInfo(seasonNumber: 1, episodeCount: count)]
+          : [
+              for (final s in seasons.entries)
+                AnimeSeasonInfo(seasonNumber: s.key, episodeCount: s.value),
+            ],
+      episodes: episodes,
+    );
+  }
+
+  Future<List<SimulcastEntry>> schedule() async {
+    // Même fenêtre que SimulcastScreen, y compris au changement d'heure.
+    final now = DateTime.now();
+    final from = DateTime(now.year, now.month, now.day - 2);
+    final until = DateTime(now.year, now.month, now.day + 5);
+    final entries = <SimulcastEntry>[];
+    final seen = <(String, int)>{};
+    for (var page = 1; ; page++) {
+      final data = await _query(_schedule, {
+        'page': page,
+        'from': _seconds(from) - 1,
+        'until': _seconds(until),
+      });
+      final result = data['Page'];
+      final rows = _rows(result, 'airingSchedules');
+      for (final row in rows) {
+        final media = row['media'];
+        final card = media is _Json ? _card(media) : null;
+        final episode = _positive(row['episode']);
+        final at = _time(row['airingAt']);
+        if (card == null ||
+            at == null ||
+            episode == null ||
+            !seen.add((card.id, episode))) {
+          continue;
+        }
+        entries.add(
+          SimulcastEntry(
+            anime: card,
+            episodeNumber: episode,
+            airsAt: at,
+            timeIsEstimated: true,
+          ),
+        );
+      }
+      if (rows.isEmpty || result['pageInfo']?['hasNextPage'] != true) break;
+    }
+    return entries..sort((a, b) => a.airsAt.compareTo(b.airsAt));
+  }
+}
+
+int _seconds(DateTime time) => time.millisecondsSinceEpoch ~/ 1000;
+DateTime? _time(dynamic seconds) =>
+    seconds is int ? DateTime.fromMillisecondsSinceEpoch(seconds * 1000) : null;
+int? _positive(dynamic n) => n is int && n > 0 ? n : null;
+String? _text(dynamic s) =>
+    s is String && s.trim().isNotEmpty ? s.trim() : null;
+
+List<_Json> _rows(dynamic page, String field) {
+  if (page is! _Json || page[field] is! List) {
+    throw const FormatException('Page AniList invalide');
+  }
+  return (page[field] as List).whereType<_Json>().toList();
+}
+
+List<AnimeCard> _cards(Iterable<_Json> media) {
+  final seen = <String>{};
+  return media
+      .map(_card)
+      .whereType<AnimeCard>()
+      .where((card) => seen.add(card.id))
+      .toList();
+}
+
+AnimeCard? _card(_Json media) {
+  final id = _positive(media['id']);
+  if (id == null || media['isAdult'] == true || media['format'] == 'MUSIC') {
+    return null;
+  }
+  final title = media['title'];
+  final romaji = _text(title?['romaji']);
+  final english = _text(title?['english']);
+  final native = _text(title?['native']);
+  final canonical = romaji ?? english ?? native;
+  if (canonical == null) return null;
+  final kind = switch (media['format']) {
+    'MOVIE' => 'movie',
+    'OVA' => 'ova',
+    'ONA' => 'ona',
+    'SPECIAL' => 'special',
+    _ => 'tv',
+  };
+  final cover = media['coverImage'];
+  final score = _positive(media['averageScore']);
+  return AnimeCard(
+    id: 'anilist:$id',
+    canonicalTitle: canonical,
+    titleRomaji: romaji,
+    titleEnglish: english,
+    titleNative: native,
+    kind: kind,
+    mediaType: kind == 'movie' ? 'movie' : 'tv',
+    status: _text(media['status'])?.toLowerCase() ?? 'unknown',
+    seasonYear:
+        _positive(media['seasonYear']) ??
+        _positive(media['startDate']?['year']),
+    averageScore: score == null ? null : score / 10,
+    coverImageUrl: _text(cover?['extraLarge']) ?? _text(cover?['large']),
+    colorHex: _text(cover?['color']),
+    bannerImageUrl: _text(media['bannerImage']),
+    durationMinutes: _positive(media['duration']),
+    episodeCount: kind == 'movie' ? 1 : _positive(media['episodes']),
+    genres:
+        (media['genres'] as List?)?.whereType<String>().toList() ?? const [],
+    synopsis: _synopsis(_text(media['description'])),
+  );
+}
+
+String? _synopsis(String? value) => _text(
+  value
+      ?.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#039;', "'")
+      .replaceAll('&#39;', "'")
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&amp;', '&'),
+);
+
+final _episodeTitle = RegExp(
+  r'^Episode (\d+)\s*[-–:]\s*(.+)$',
+  caseSensitive: false,
+);
+
+List<Episode> _episodes(
+  String id,
+  AnimeCard card,
+  _Json media,
+  List<_Json> recent,
+  int? next,
+  _Json? coordinates,
+) {
+  if (card.status == 'not_yet_released') return const [];
+  // Les extraits de streaming sont partiels, parfois inversés ou en double.
+  // Le calendrier aussi est paginé : seul son dernier numéro est nécessaire
+  // pour générer toute la série, pas un aller-retour par tranche de 50.
+  final clips = <int, ({String title, String? thumbnail})>{};
+  for (final clip in media['streamingEpisodes'] ?? const []) {
+    final match = _episodeTitle.firstMatch(_text(clip?['title']) ?? '');
+    final n = int.tryParse(match?.group(1) ?? '');
+    if (n != null && n > 0) {
+      clips[n] = (title: match!.group(2)!, thumbnail: _text(clip['thumbnail']));
+    }
+  }
+  final dates = {
+    for (final item in recent)
+      if (_positive(item['episode']) case final number?)
+        number: _time(item['airingAt']),
+  };
+  final total = card.episodeCount;
+  final last = dates.keys.firstOrNull ?? (next == null ? null : next - 1);
+  final aired = last ?? clips.keys.fold<int>(0, math.max);
+  final count = card.status == 'finished'
+      ? total ?? aired
+      : math.min(aired, total ?? aired);
+  final duration = card.durationMinutes;
+  final episodes = <String, Episode>{};
+  for (var i = 1; i <= count; i++) {
+    final row = coordinates?['$i'];
+    final season = coordinates == null ? 1 : row?['seasonNumber'];
+    final number = coordinates == null ? i : row?['episodeNumber'];
+    if (season is! int || number is! int || season < 0 || number < 0) continue;
+    final key = '$id:s$season:e$number';
+    episodes[key] = Episode(
+      id: key,
+      seasonNumber: season,
+      episodeNumber: number,
+      title: clips[i]?.title,
+      thumbnailUrl: clips[i]?.thumbnail,
+      airDate: dates[i],
+      durationSeconds: duration == null ? null : duration * 60,
+    );
+  }
+  return episodes.values.toList();
+}
+
+const _cardFragment = r'''
+fragment Card on Media {
+  id isAdult title { romaji english native } format status(version: 2)
+  seasonYear startDate { year } averageScore duration episodes genres
+  coverImage { extraLarge large color } bannerImage description(asHtml: false)
+}
+''';
+
+const _category = r'''
+query Category($page: Int!, $size: Int!) {
+  Page(page:$page, perPage:$size) {
+    pageInfo { hasNextPage }
+    media(type: ANIME, isAdult: false, FILTER) { ...Card }
+  }
+}
+''';
+
+const _airings = r'''
+query Airings($page: Int!, $since: Int!, $now: Int!) {
+  latest_episodes: Page(page:$page, perPage:50) {
+    pageInfo { hasNextPage }
+    airingSchedules(airingAt_greater: $since, airingAt_lesser: $now, sort: TIME_DESC) {
+      episode airingAt media { ...Card season endDate { year month day } nextAiringEpisode { episode } }
+    }
+  }
+}
+''';
+
+const _home = r'''
+query Home($year: Int!, $season: MediaSeason!, $now: Int!, $since: Int!) {
+  top_month: Page(perPage: 10) {
+    media(type: ANIME, isAdult: false, format_not: MUSIC, sort: TRENDING_DESC) { ...Card }
+  }
+  current_season: Page(perPage: 20) {
+    media(type: ANIME, isAdult: false, seasonYear: $year, season: $season,
+          format_in: [TV, TV_SHORT, ONA], sort: POPULARITY_DESC) { ...Card }
+  }
+  latest_episodes: Page(perPage: 50) {
+    pageInfo { hasNextPage }
+    airingSchedules(airingAt_greater: $since, airingAt_lesser: $now, sort: TIME_DESC) {
+      episode airingAt media { ...Card season endDate { year month day } nextAiringEpisode { episode } }
+    }
+  }
+  movies: Page(perPage: 20) {
+    media(type: ANIME, isAdult: false, format: MOVIE, status: FINISHED, sort: POPULARITY_DESC) { ...Card }
+  }
+}
+''';
+
+const _search = r'''
+query Search($search: String!) {
+  Page(perPage: 30) {
+    media(type: ANIME, isAdult: false, format_not: MUSIC, search: $search, sort: SEARCH_MATCH) { ...Card }
+  }
+}
+''';
+
+const _detail = r'''
+query Detail($id: Int!, $now: Int!) {
+  Media(id: $id, type: ANIME, isAdult: false) {
+    ...Card season popularity studios(isMain: true) { nodes { name } }
+    nextAiringEpisode { episode airingAt } streamingEpisodes { title thumbnail }
+  }
+  Page(perPage: 50) {
+    airingSchedules(mediaId: $id, airingAt_lesser: $now, sort: TIME_DESC) { episode airingAt }
+  }
+}
+''';
+
+const _schedule = r'''
+query Schedule($page: Int!, $from: Int!, $until: Int!) {
+  Page(page: $page, perPage: 50) {
+    pageInfo { hasNextPage }
+    airingSchedules(airingAt_greater: $from, airingAt_lesser: $until, sort: TIME) {
+      episode airingAt media { ...Card }
+    }
+  }
+}
+''';

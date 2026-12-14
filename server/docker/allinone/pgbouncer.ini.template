@@ -1,0 +1,22 @@
+[databases]
+${PGB_DB_NAME} = host=127.0.0.1 port=5432 dbname=${PGB_DB_NAME} user=${PGB_DB_USER} password=${PGB_DB_PASSWORD}
+
+[pgbouncer]
+listen_addr = 127.0.0.1
+listen_port = 6432
+auth_type = plain
+auth_file = /run/pgbouncer/userlist.txt
+pool_mode = transaction
+max_client_conn = 10000
+default_pool_size = 25
+min_pool_size = 5
+reserve_pool_size = 5
+reserve_pool_timeout = 3
+max_db_connections = 90
+server_idle_timeout = 600
+query_wait_timeout = 20
+ignore_startup_parameters = extra_float_digits,options,jit,statement_timeout,search_path,idle_in_transaction_session_timeout
+admin_users = ${PGB_DB_USER}
+stats_users = ${PGB_DB_USER}
+logfile = /var/log/anima/pgbouncer.log
+pidfile = /run/pgbouncer/pgbouncer.pid

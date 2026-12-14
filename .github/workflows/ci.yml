@@ -1,0 +1,77 @@
+name: Vérifications
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Serveur
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: anima
+          POSTGRES_PASSWORD: anima
+          POSTGRES_DB: anima_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U anima -d anima_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://anima:anima@localhost:5432/anima_test
+      TEST_REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.11'
+          cache-dependency-glob: server/uv.lock
+      - run: cp .env.example .env
+      - run: make install lint migrate test
+        env:
+          DATABASE_DIRECT_URL: postgresql+asyncpg://anima:anima@localhost:5432/postgres
+      - run: |
+          make openapi
+          git diff --exit-code -- contracts/openapi.json
+      - run: |
+          make prod-config
+          for compose in server/docker-compose.{dev,allinone}.yml; do
+            docker compose --env-file .env -f "$compose" config --quiet
+          done
+        env:
+          STREAMER_SECRET: ci-placeholder
+
+  app:
+    name: Flutter
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: dart run build_runner build
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub

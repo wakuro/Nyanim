@@ -1,0 +1,259 @@
+part of 'home_screen.dart';
+
+class _HomePoster extends ConsumerWidget {
+  const _HomePoster({
+    required this.section,
+    required this.initial,
+    this.observe = false,
+  });
+  final HomeSection section;
+  final AnimeCard initial;
+  final bool observe;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = initial.id;
+    if (publicWork(id)) ref.watch(cardArtworkProvider(id));
+    final card = observe && publicWork(id)
+        ? ref.watch(cachedCardProvider(id)).valueOrNull ?? initial
+        : initial;
+    final resume = ref.watch(
+      continueWatchingProvider.select(
+        (value) => value.valueOrNull?.where((e) => e.animeId == id).firstOrNull,
+      ),
+    );
+    final number = section.episodeNumbers[id];
+    final date = section.airedAt[id];
+    final episode = number != null && id.startsWith('anilist:')
+        ? '$id:s1:e$number'
+        : resume?.episodeId;
+    return AnimeContextMenu(
+      card: card,
+      child: PosterCard(
+        card: card,
+        badge: number == null ? resume?.label : 'ÉP. $number',
+        subtitle: date == null ? null : releaseDate(date),
+        progress: episode == resume?.episodeId ? resume?.progress : null,
+        onTap: () => context.push('/catalog/$id', extra: card),
+        onPlay: episode == null
+            ? null
+            : () => context.push('/player/$episode?animeId=$id'),
+      ),
+    );
+  }
+}
+
+class _SeeAll extends StatelessWidget {
+  const _SeeAll({required this.section});
+  final HomeSection section;
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: () => context.push(
+      '/home/category/${Uri.encodeComponent(section.key)}',
+      extra: section,
+    ),
+    child: const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('Voir tout'),
+        Icon(Icons.chevron_right_rounded, size: 19),
+      ],
+    ),
+  );
+}
+
+class CategoryScreen extends ConsumerStatefulWidget {
+  const CategoryScreen({super.key, required this.initial});
+  final HomeSection initial;
+  @override
+  ConsumerState<CategoryScreen> createState() => _CategoryScreenState();
+}
+
+class _CategoryScreenState extends ConsumerState<CategoryScreen> {
+  final _extra = <String, AnimeCard>{};
+  final _scroll = ScrollController();
+  int _page = 2;
+  bool _loading = false, _failed = false, _more = false;
+  String get keyName => widget.initial.key;
+
+  @override
+  void initState() {
+    super.initState();
+    _more =
+        const {'top_month', 'current_season', 'movies'}.contains(keyName) &&
+        ref.read(homeRepositoryProvider) is LocalCatalog;
+    _scroll.addListener(_checkPage);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _checkPage() {
+    if (mounted &&
+        _more &&
+        !_failed &&
+        !_loading &&
+        _scroll.hasClients &&
+        _scroll.position.extentAfter < 300) {
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    if (!_more || _loading || !mounted) return;
+    final repo = ref.read(homeRepositoryProvider);
+    if (repo is! LocalCatalog) return;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final page = await repo.metadata.categoryPage(keyName, _page);
+      if (!mounted || ref.read(homeRepositoryProvider) != repo) return;
+      await repo.cache.upsertCards(page.items);
+      if (!mounted) return;
+      setState(() {
+        for (final card in page.items) {
+          _extra[card.id] = card;
+        }
+        _more = page.hasNext;
+        _page++;
+      });
+      if (_more) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _checkPage());
+      }
+    } on Exception {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final section =
+        ref
+            .watch(homeSectionsProvider)
+            .valueOrNull
+            ?.where((s) => s.key == keyName)
+            .firstOrNull ??
+        widget.initial;
+    final episodes = switch (keyName) {
+      'resume' =>
+        ref.watch(continueWatchingProvider).valueOrNull ??
+            const <ContinueWatchingItem>[],
+      'up_next' =>
+        ref.watch(nextEpisodesProvider).valueOrNull ??
+            const <ContinueWatchingItem>[],
+      _ => null,
+    };
+    final rail = episodes == null
+        ? null
+        : _episodeRail(context, ref, episodes, upNext: keyName == 'up_next');
+    final cards = {
+      for (final c in section.items) c.id: c,
+      ..._extra,
+    }.values.toList();
+    final count = episodes?.length ?? cards.length;
+    final scale = MediaQuery.textScalerOf(context);
+    final gutter = MediaQuery.sizeOf(context).width < 720
+        ? Space.md
+        : Space.gutter;
+    return Scaffold(
+      backgroundColor: context.palette.canvas,
+      body: SafeArea(
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: (event) {
+            if (event.depth == 0 && _more) {
+              WidgetsBinding.instance.addPostFrameCallback((_) => _checkPage());
+            }
+            return false;
+          },
+          child: CustomScrollView(
+            controller: _scroll,
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  gutter,
+                  AppShell.topInset,
+                  gutter,
+                  Space.lg,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: Row(
+                    children: [
+                      const BackButton(),
+                      const SizedBox(width: Space.sm),
+                      Expanded(
+                        child: Text(
+                          keyName == 'top_month' ? 'Tendances' : section.title,
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: gutter),
+                sliver: SliverLayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.crossAxisExtent;
+                    final columns = math.max(
+                      1,
+                      ((width + Space.md) /
+                              ((rail == null ? 160 : 290) + Space.md))
+                          .floor(),
+                    );
+                    final cell = (width - (columns - 1) * Space.md) / columns;
+                    return SliverGrid.builder(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columns,
+                        crossAxisSpacing: Space.md,
+                        mainAxisSpacing: Space.md,
+                        mainAxisExtent: rail == null
+                            ? cell / MediaRatio.poster + scale.scale(76)
+                            : cell / MediaRatio.thumbnail +
+                                  Space.md +
+                                  scale.scale(52),
+                      ),
+                      itemCount: count,
+                      itemBuilder: (_, index) => rail == null
+                          ? _HomePoster(
+                              section: section,
+                              initial: cards[index],
+                              observe: true,
+                            )
+                          : rail.tile(episodes![index]),
+                    );
+                  },
+                ),
+              ),
+              if (count == 0)
+                const SliverToBoxAdapter(
+                  child: Center(child: Text('Aucun épisode pour le moment.')),
+                ),
+              if (_more && (_loading || _failed))
+                SliverToBoxAdapter(
+                  child: Center(
+                    child: _failed
+                        ? TextButton.icon(
+                            onPressed: _load,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Réessayer'),
+                          )
+                        : const CircularProgressIndicator(),
+                  ),
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: Space.xxxl)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

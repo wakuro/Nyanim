@@ -1,0 +1,132 @@
+name: Build macOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version de Nyanim
+        default: '1.0.2'
+        type: string
+      build_number:
+        description: Numéro de build (facultatif)
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Nyanim Autonome.app (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 85
+    defaults:
+      run:
+        working-directory: app
+    env:
+      VERSION: ${{ inputs.version || '1.0.2' }}
+      BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Exiger un Mac Apple Silicon
+        run: test "$(uname -m)" = arm64
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.24.0'
+          architecture: arm64
+          package-manager-cache: false
+      - name: Compiler l’extension WebRTC pour macOS 12
+        working-directory: server/streamer
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '12.0'
+        run: |
+          npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+          mkdir -p node_modules/node-datachannel/node_modules
+          cp -R node_modules/node-addon-api node_modules/node-datachannel/node_modules/
+          node node_modules/cmake-js/bin/cmake-js compile \
+            --directory=node_modules/node-datachannel \
+            --out="$RUNNER_TEMP/node-datachannel-build" \
+            --CDOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+            --CDCMAKE_OSX_ARCHITECTURES=arm64 \
+            --CDCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
+            --parallel=3
+          mkdir -p node_modules/node-datachannel/build/Release
+          install "$RUNNER_TEMP/node-datachannel-build/Release/node_datachannel.node" \
+            node_modules/node-datachannel/build/Release/node_datachannel.node
+          xcrun vtool -show-build node_modules/node-datachannel/build/Release/node_datachannel.node
+          xcrun vtool -show-build node_modules/node-datachannel/build/Release/node_datachannel.node |
+            awk '$1 == "minos" && $2 == "12.0" { found = 1 } END { exit !found }'
+          node --test desktop.test.js video.test.js
+      - name: Préparer le moteur embarqué
+        working-directory: server/streamer
+        run: |
+          npm prune --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
+          addon=node_modules/node-datachannel
+          rm -rf "$addon/node_modules" "$addon/src"
+          # Les prebuilds Bare ne sont utilisés par aucune importation Node.
+          find node_modules -type f -name '*.bare' -delete
+          runtime="$RUNNER_TEMP/nyanim-streamer"
+          mkdir -p "$runtime"
+          node_bin="$(node -p 'process.execPath')"
+          cp "$node_bin" "$runtime/node"
+          cp "$(dirname "$node_bin")/../LICENSE" "$runtime/NODE-LICENSE"
+          cp package.json server.js video.js "$runtime/"
+          mv node_modules "$runtime/"
+          echo "NYANIM_STREAMER_DIR=$runtime" >> "$GITHUB_ENV"
+      - uses: subosito/flutter-action@v2.23.0
+        with:
+          flutter-version: '3.47.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: dart run build_runner build
+      - run: flutter test --no-pub
+      - name: Contrôler les numéros de version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
+      - name: Compiler la version Release
+        run: flutter build macos --release --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER"
+      - name: Embarquer WebTorrent et signer l’application ad hoc
+        run: |
+          NYANIM_TEST_RUNTIME="$NYANIM_STREAMER_DIR" flutter test --no-pub test/data/local_torrent_engine_test.dart
+          bundle=build/macos/Build/Products/Release/Nyanim.app
+          bash macos/bundle-streamer.sh "$bundle" "$NYANIM_STREAMER_DIR"
+          codesign --force --sign - --entitlements macos/Runner/Release.entitlements "$bundle"
+      - name: Contrôler Nyanim.app
+        run: |
+          bundle=build/macos/Build/Products/Release/Nyanim.app
+          plist="$bundle/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$BUILD_NUMBER"
+          helper="$bundle/Contents/Helpers/nyanim-node-arm64"
+          streamer="$bundle/Contents/Resources/nyanim-streamer/arm64"
+          for binary in "$bundle/Contents/MacOS/Nyanim" "$bundle/Contents/Frameworks/App.framework/App" \
+              "$helper" "$streamer/node_modules/node-datachannel/build/Release/node_datachannel.node"; do
+            archs=$(lipo -archs "$binary")
+            echo "$binary : $archs"
+            test "$archs" = arm64
+          done
+          lipo "$bundle/Contents/Frameworks/Mpv.framework/Mpv" -verify_arch arm64
+          lipo "$bundle/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch arm64
+          codesign --verify --deep --strict --verbose=2 "$bundle"
+          cp ../server/streamer/desktop.test.js "$NYANIM_STREAMER_DIR/desktop.test.js"
+          NYANIM_TEST_HELPER="$PWD/$helper" NYANIM_TEST_STREAMER="$PWD/$streamer/server.js" \
+            "$NYANIM_STREAMER_DIR/node" --test "$NYANIM_STREAMER_DIR/desktop.test.js"
+      - name: Archiver le build de test
+        run: |
+          bundle=build/macos/Build/Products/Release/Nyanim.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$bundle/Contents/Info.plist")" = com.anima.anima.autonomous
+          mv "$bundle" "${bundle%/*}/Nyanim Autonome.app"
+          bundle="${bundle%/*}/Nyanim Autonome.app"
+          ditto -c -k --sequesterRsrc --keepParent "$bundle" "$RUNNER_TEMP/Nyanim-$VERSION-autonome-macOS.zip"
+      - name: Déposer l’archive macOS
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/Nyanim-${{ env.VERSION }}-autonome-macOS.zip
+          archive: false
+          if-no-files-found: error

@@ -1,0 +1,19 @@
+{
+  "name": "anima-torrent-streamer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Passerelle magnet → HTTP pour le lecteur d'Anima.",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "comment": "webtorrent 3 et pas 2 : la branche 2.x, encore proposée par défaut, casse à l'ajout d'un magnet avec les versions actuelles de parse-torrent (infoHash indéfini dans Torrent._onTorrentId).",
+  "dependencies": {
+    "webtorrent": "^3.0.21"
+  },
+  "devDependencies": {
+    "cmake-js": "9.0.0",
+    "node-addon-api": "7.1.1"
+  }
+}

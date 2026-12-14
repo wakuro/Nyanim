@@ -1,0 +1,665 @@
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/di/providers.dart';
+import '../../core/theme/app_theme.dart';
+import '../../features/search/browse_index.dart';
+import '../../features/search/search_overlay.dart';
+import '../../features/settings/playback_cache.dart';
+import '../../features/simulcast/simulcast_controller.dart';
+import '../../features/simulcast/simulcast_posters.dart';
+import '../../features/sync/sync_indicator.dart';
+import '../../features/sync/sync_status.dart';
+import 'brand_mark.dart';
+import 'clay/clay_button.dart';
+import 'clay/clay_surface.dart';
+import 'clay/clay_tappable.dart';
+
+/// Une entrée de la barre de navigation.
+class NavCategory {
+  const NavCategory(
+    this.label,
+    this.location, {
+    this.matchPrefix,
+    this.shortLabel,
+    this.icon = Icons.menu_rounded,
+  });
+
+  final String label;
+  final String location;
+  final String? shortLabel;
+  final IconData icon;
+
+  /// Préfixe qui marque l'entrée comme active — `/catalog/…` doit allumer
+  /// « Accueil », sinon la barre paraît se désactiver dès qu'on ouvre une
+  /// fiche.
+  final String? matchPrefix;
+
+  bool isActive(String location) {
+    final path = Uri.parse(location).path;
+    return path == Uri.parse(this.location).path ||
+        (matchPrefix != null &&
+            (path == matchPrefix || path.startsWith('$matchPrefix/')));
+  }
+}
+
+/// Les catégories de la barre haute.
+///
+/// Sept au maximum. Au-delà, la barre devient un menu et l'utilisateur ne
+/// mémorise plus où sont les choses — ce qui annule l'intérêt d'une
+/// navigation permanente en haut d'écran.
+const navCategories = <NavCategory>[
+  NavCategory(
+    'Accueil',
+    '/home',
+    matchPrefix: '/catalog',
+    icon: Icons.home_outlined,
+  ),
+  NavCategory('Simulcast', '/simulcast', icon: Icons.live_tv_rounded),
+  NavCategory('Genres', '/browse?f=genres', icon: Icons.category_outlined),
+  NavCategory(
+    'Ma bibliothèque',
+    '/library',
+    shortLabel: 'Bibliothèque',
+    icon: Icons.local_library_outlined,
+  ),
+];
+
+/// Coquille bureau : barre de navigation flottante au-dessus du contenu.
+///
+/// La barre **flotte** au lieu d'occuper une bande opaque : le carrousel
+/// géant passe dessous, ce qui donne à la page sa profondeur. Elle se
+/// densifie au défilement pour rester lisible sur du contenu clair.
+class AppShell extends ConsumerStatefulWidget {
+  const AppShell({super.key, required this.child});
+
+  final Widget child;
+
+  /// Hauteur réservée sous la barre par les écrans qui ne veulent pas
+  /// passer dessous.
+  static const double barHeight = 68;
+  static const double topInset = barHeight + 24;
+
+  @override
+  ConsumerState<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends ConsumerState<AppShell> {
+  bool _condensed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ref.read(authStateProvider)) {
+        unawaited(ref.read(playbackCacheProvider).preload());
+        ref.listenManual(titleIndexProvider, (_, _) {});
+        ref.listenManual(
+          simulcastProvider.select((state) => state.valueOrNull),
+          (_, entries) {
+            if (mounted && entries != null) {
+              preloadSimulcastPosters(context, entries);
+            }
+          },
+          fireImmediately: true,
+        );
+      }
+    });
+  }
+
+  bool _onScroll(ScrollNotification n) {
+    if (n.metrics.axis != Axis.vertical) return false;
+    final condensed = n.metrics.pixels > 24;
+    if (condensed != _condensed) setState(() => _condensed = condensed);
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final location = GoRouterState.of(context).uri.toString();
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.comma, meta: true): () =>
+            context.go('/settings'),
+        const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
+            context.go('/settings'),
+        // Le raccourci vit sur la coquille et non sur un écran : il doit
+        // fonctionner depuis l'accueil comme depuis une fiche.
+        const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
+            showSearchOverlay(context),
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+            showSearchOverlay(context),
+      },
+      child: Focus(
+        autofocus: true,
+        skipTraversal: true,
+        onKeyEvent: (_, event) {
+          // Une route vide (chargement, erreur) retient Tab dans son scope.
+          // Rendre la main au scope de la coquille dans ce seul cas.
+          final focus = FocusManager.instance.primaryFocus;
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.tab &&
+              focus is FocusScopeNode &&
+              focus.traversalDescendants.isEmpty) {
+            final scope = FocusScope.of(context);
+            if (HardwareKeyboard.instance.isShiftPressed) {
+              scope.previousFocus();
+            } else {
+              scope.nextFocus();
+            }
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Scaffold(
+          backgroundColor: context.palette.canvas,
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _onScroll,
+                  child: widget.child,
+                ),
+              ),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: _NavBar(condensed: _condensed, location: location),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NavBar extends ConsumerWidget {
+  const _NavBar({required this.condensed, required this.location});
+
+  final bool condensed;
+  final String location;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final width = MediaQuery.sizeOf(context).width;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final wide = width >= 1024 && scale <= 1.5;
+    final spare = width - _tabsWidth(context);
+    final text = Theme.of(context).textTheme;
+    double measure(String label, TextStyle? style) => TextPainter.computeWidth(
+      text: TextSpan(text: label, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    ).ceilToDouble();
+    final brand = wide
+        ? measure('Nyanim', _wordmarkStyle(context)) + Space.xs
+        : 0;
+    // Marque, synchronisation, compte et espaces entre les groupes.
+    final fixed =
+        3 * 44 +
+        brand +
+        (wide ? Space.xl + Space.lg + 2 * Space.sm : Space.xs + 3 * Space.xxs);
+    final searchWidth =
+        2 * Space.md + 18 + Space.xs + measure('Rechercher', text.labelMedium);
+    final gutter = !wide
+        ? Space.sm
+        : spare >= fixed + 2 * Space.gutter + searchWidth + 4
+        ? Space.gutter
+        : Space.xl;
+    final available = spare - fixed - 2 * gutter - 4;
+    final compact = width < 700 || scale > 1.5 || available < 44;
+    final searchLabel = wide && (compact || available >= searchWidth);
+    final showShortcut =
+        compact ||
+        available >=
+            searchWidth +
+                Space.md +
+                14 +
+                measure(
+                  kSearchShortcutLabel,
+                  text.labelSmall?.copyWith(letterSpacing: .4),
+                );
+
+    // Le flou d'arrière-plan est le seul effet de l'interface qui se
+    // recalcule dès que *n'importe quoi* bouge dessous — un défilement, un
+    // survol de vignette. Deux économies : un sigma deux fois plus faible
+    // (le coût y est proportionnel), et plus de flou du tout une fois la
+    // barre condensée, où le fond est presque opaque et ne laisse de toute
+    // façon rien transparaître.
+    return ClipRect(
+      // Garder le même sous-arbre préserve le focus au défilement.
+      child: BackdropFilter(
+        enabled: !condensed,
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: AnimatedContainer(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : Motion.base,
+          curve: Motion.standard,
+          height: AppShell.barHeight,
+          decoration: BoxDecoration(
+            color: p.canvas.withValues(alpha: condensed ? 0.96 : 0.86),
+            border: Border(
+              bottom: BorderSide(
+                color: condensed ? p.hairline : Colors.transparent,
+              ),
+            ),
+          ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: gutter),
+            child: Row(
+              children: [
+                _Wordmark(showName: wide),
+                SizedBox(width: wide ? Space.xl : Space.xs),
+                if (compact)
+                  Expanded(child: _NavMenu(location: location))
+                else ...[
+                  for (final c in navCategories)
+                    _NavLink(category: c, location: location),
+                  const Spacer(),
+                ],
+                SizedBox(width: wide ? Space.lg : Space.xxs),
+                if (searchLabel)
+                  _SearchTrigger(showShortcut: showShortcut)
+                else
+                  ClayIconButton(
+                    icon: Icons.search_rounded,
+                    tooltip: 'Rechercher',
+                    onPressed: () => showSearchOverlay(context),
+                  ),
+                SizedBox(width: wide ? Space.sm : Space.xxs),
+                if (!ref.watch(localOnlyProvider)) ...[
+                  const SyncIndicator(),
+                  SizedBox(width: wide ? Space.sm : Space.xxs),
+                ],
+                const _AvatarMenu(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Mesurer le texte réel : un lien tronqué ou hors champ ne donne aucun
+  // indice sur la rubrique active quand on agrandit la police.
+  double _tabsWidth(BuildContext context) => navCategories.fold(
+    0.0,
+    (sum, c) =>
+        sum +
+        2 * Space.sm +
+        Space.xxs +
+        TextPainter.computeWidth(
+          text: TextSpan(
+            text: c.label,
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        ),
+  );
+}
+
+TextStyle? _wordmarkStyle(BuildContext context) =>
+    Theme.of(context).textTheme.headlineSmall
+        ?.copyWith(letterSpacing: 0.2, fontWeight: FontWeight.w700);
+
+class _Wordmark extends StatelessWidget {
+  const _Wordmark({required this.showName});
+
+  final bool showName;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+
+    return ClayTappable(
+      onTap: () => GoRouter.of(context).go('/home'),
+      hoverLift: 0,
+      semanticLabel: 'Nyanim — accueil',
+      builder: (context, hovered, pressed) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox.square(
+            dimension: 44,
+            child: Center(child: BrandMark(width: 34)),
+          ),
+          if (showName) ...[
+            const SizedBox(width: Space.xs),
+            ExcludeSemantics(
+              child: Text(
+                'Nyanim',
+                style: _wordmarkStyle(context)?.copyWith(
+                  color: hovered
+                      ? (p.isDark ? p.accentSoft : p.brand)
+                      : p.textHigh,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _NavLink extends StatelessWidget {
+  const _NavLink({required this.category, required this.location});
+
+  final NavCategory category;
+  final String location;
+
+  Future<void> _navigate(BuildContext context) async {
+    final focus = FocusManager.instance.primaryFocus;
+    final fromKeyboard =
+        focus?.context?.findAncestorWidgetOfExactType<_NavLink>() == this;
+    context.go(category.location);
+    if (fromKeyboard) {
+      // Le Navigator de la nouvelle page prend le focus à la construction.
+      // Garder Tab sur le lien activé pour continuer le parcours de la barre.
+      await WidgetsBinding.instance.endOfFrame;
+      if (context.mounted && focus?.context != null) focus!.requestFocus();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = category.isActive(location);
+    return Padding(
+      padding: const EdgeInsets.only(right: Space.xxs),
+      child: TextButton(
+        onPressed: () => _navigate(context),
+        style: _navStyle(context, active),
+        child: Semantics(
+          selected: active,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: Space.xs),
+                child: Text(category.label),
+              ),
+              Positioned(
+                bottom: 0,
+                child: AnimatedContainer(
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : Motion.fast,
+                  curve: Motion.emphasized,
+                  height: 3,
+                  width: active ? Space.lg : 0,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primary,
+                    borderRadius: Radii.rPill,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+ButtonStyle _navStyle(BuildContext context, bool active) {
+  final p = context.palette;
+  return TextButton.styleFrom(
+    minimumSize: const Size(44, 44),
+    visualDensity: VisualDensity.standard,
+    padding: const EdgeInsets.symmetric(horizontal: Space.sm),
+    textStyle: Theme.of(context).textTheme.labelLarge,
+    foregroundColor: active ? p.textHigh : p.textMid,
+    backgroundColor: active ? p.surfaceRaised : Colors.transparent,
+    shape: const RoundedRectangleBorder(borderRadius: Radii.rMd),
+  ).copyWith(side: _focusBorder(context));
+}
+
+WidgetStateProperty<BorderSide> _focusBorder(BuildContext context) =>
+    WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.focused)
+          ? BorderSide(width: 2, color: Theme.of(context).colorScheme.primary)
+          : BorderSide.none,
+    );
+
+class _NavMenu extends StatelessWidget {
+  const _NavMenu({required this.location});
+
+  final String location;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = navCategories.where((c) => c.isActive(location)).firstOrNull;
+    final label = active?.shortLabel ?? active?.label ?? 'Menu';
+    final description = 'Navigation : ${active?.label ?? 'Menu'}';
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: MenuAnchor(
+        style: _menuStyle(context),
+        menuChildren: [
+          for (final c in navCategories)
+            MenuItemButton(
+              onPressed: () => context.go(c.location),
+              style: ButtonStyle(side: _focusBorder(context)),
+              trailingIcon: active == c
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              child: Semantics(selected: active == c, child: Text(c.label)),
+            ),
+        ],
+        builder: (context, controller, _) => TextButton(
+          onPressed: () =>
+              controller.isOpen ? controller.close() : controller.open(),
+          style: _navStyle(context, true),
+          child: Semantics(
+            label: description,
+            excludeSemantics: true,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = TextPainter.computeWidth(
+                  text: TextSpan(
+                    text: label,
+                    style: DefaultTextStyle.of(context).style,
+                  ),
+                  textDirection: Directionality.of(context),
+                  textScaler: MediaQuery.textScalerOf(context),
+                );
+                const chevron = Icon(Icons.expand_more_rounded, size: 18);
+                final fits = width + Space.xxs + 18 <= constraints.maxWidth;
+                final row = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (fits)
+                      Text(label)
+                    else
+                      Icon(active?.icon ?? Icons.menu_rounded, size: 20),
+                    const SizedBox(width: Space.xxs),
+                    chevron,
+                  ],
+                );
+                return fits ? row : Tooltip(message: description, child: row);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchTrigger extends StatelessWidget {
+  const _SearchTrigger({required this.showShortcut});
+
+  final bool showShortcut;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+
+    return ClayTappable(
+      onTap: () => showSearchOverlay(context),
+      hoverLift: 1,
+      semanticLabel: 'Rechercher',
+      builder: (context, hovered, pressed) => ClaySurface(
+        relief: ClayRelief.inset,
+        depth: Depth.content,
+        color: hovered ? p.surface : p.surfaceSunken,
+        borderRadius: Radii.rPill,
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.md,
+          vertical: Space.xs + 1,
+        ),
+        child: ExcludeSemantics(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.search_rounded, size: 18, color: p.textMid),
+              const SizedBox(width: Space.xs),
+              Text(
+                'Rechercher',
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: p.textMid),
+              ),
+              if (showShortcut) ...[
+                const SizedBox(width: Space.md),
+                ClayBadgeKey(label: kSearchShortcutLabel),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Rappel du raccourci clavier — sur bureau, c'est ce qui fait qu'on
+/// n'utilise plus jamais la souris pour chercher.
+class ClayBadgeKey extends StatelessWidget {
+  const ClayBadgeKey({super.key, required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: p.surfaceRaised,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: p.hairline),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall
+            ?.copyWith(color: p.textMid, letterSpacing: 0.4),
+      ),
+    );
+  }
+}
+
+MenuStyle _menuStyle(BuildContext context) => MenuStyle(
+  backgroundColor: WidgetStatePropertyAll(context.palette.surfaceHigh),
+  surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+  shape: const WidgetStatePropertyAll(
+    RoundedRectangleBorder(borderRadius: Radii.rMd),
+  ),
+  padding: const WidgetStatePropertyAll(EdgeInsets.all(Space.xs)),
+);
+
+class _AvatarMenu extends ConsumerWidget {
+  const _AvatarMenu();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+
+    return MenuAnchor(
+      style: _menuStyle(context),
+      menuChildren: [
+        _menuItem(
+          context,
+          Icons.person_outline_rounded,
+          'Profil',
+          () => GoRouter.of(context).go('/profile'),
+        ),
+        _menuItem(
+          context,
+          Icons.favorite_border_rounded,
+          'Mes goûts',
+          () => GoRouter.of(context).go('/settings/taste'),
+        ),
+        _menuItem(
+          context,
+          Icons.tune_rounded,
+          'Paramètres',
+          () => GoRouter.of(context).go('/settings'),
+        ),
+        Divider(color: p.hairline, height: Space.md),
+        if (ref.watch(localOnlyProvider))
+          _menuItem(
+            context,
+            Icons.sync_rounded,
+            'Synchroniser mes appareils',
+            () => GoRouter.of(context).push('/auth/login'),
+          )
+        else
+          _menuItem(context, Icons.logout_rounded, 'Se déconnecter', () async {
+            final status = ref.read(syncStatusProvider).asData?.value;
+            if (status?.pending != 0) {
+              final confirmed = await confirmPendingLogout(context, status);
+              if (!context.mounted || !confirmed) return;
+            }
+            final result = await ref.read(authRepositoryProvider).logout();
+            final failure = result.errorOrNull;
+            if (context.mounted && failure != null) {
+              ScaffoldMessenger.maybeOf(context)
+                  ?.showSnackBar(SnackBar(content: Text(failure.message)));
+            }
+          }, danger: true),
+      ],
+      builder: (context, controller, _) => ClayIconButton(
+        icon: Icons.person_rounded,
+        tooltip: 'Compte',
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+      ),
+    );
+  }
+
+  Widget _menuItem(
+    BuildContext context,
+    IconData icon,
+    String label,
+    VoidCallback onTap, {
+    bool danger = false,
+  }) {
+    final p = context.palette;
+    final color = danger ? p.danger : p.textMid;
+
+    return MenuItemButton(
+      onPressed: onTap,
+      leadingIcon: Icon(icon, size: 17, color: color),
+      style: ButtonStyle(
+        side: _focusBorder(context),
+        shape: const WidgetStatePropertyAll(
+          RoundedRectangleBorder(borderRadius: Radii.rSm),
+        ),
+        overlayColor: WidgetStatePropertyAll(p.surfaceRaised),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(color: color),
+      ),
+    );
+  }
+}

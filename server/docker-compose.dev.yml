@@ -1,0 +1,52 @@
+# Pile de développement : Postgres et Redis exposés, API en rechargement à
+# chaud. Pas de PgBouncer ici — on veut voir les requêtes en direct et
+# pouvoir utiliser LISTEN/NOTIFY sans détour.
+name: anima-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: anima
+      POSTGRES_PASSWORD: anima
+      POSTGRES_DB: anima
+    ports: ["5432:5432"]
+    volumes:
+      - dev_pg:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "anima"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  # PgBouncer optionnel : à activer (`--profile pgbouncer`) pour reproduire
+  # le comportement de production, notamment l'interdiction des prepared
+  # statements — un bug qui n'apparaît autrement qu'en production.
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    environment:
+      DB_HOST: postgres
+      DB_USER: anima
+      DB_PASSWORD: anima
+      DB_NAME: anima
+      LISTEN_PORT: "6432"
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "1000"
+      DEFAULT_POOL_SIZE: "10"
+      AUTH_TYPE: scram-sha-256
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,options
+    ports: ["6432:6432"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    profiles: ["pgbouncer"]
+
+volumes:
+  dev_pg:

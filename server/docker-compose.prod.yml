@@ -1,0 +1,342 @@
+# Anima — pile de production.
+#
+# Le point structurant de ce fichier est PgBouncer. Des milliers de clients
+# mobiles ouvrent et ferment des connexions au gré du réseau ; sans lui,
+# chaque connexion cliente consommerait un processus Postgres (~10 Mo) et le
+# serveur saturerait bien avant d'être limité par le CPU ou les entrées-sorties.
+#
+# Chemin nominal :   api ──► pgbouncer:6432 ──► postgres:5432
+# Chemin direct  :   alembic / worker-procrastinate ──► postgres:5432
+#
+# Ce contournement n'est pas une facilité : Alembic a besoin d'une connexion
+# stable pour son DDL et ses advisory locks, et Procrastinate utilise
+# LISTEN/NOTIFY, que le mode transaction de PgBouncer casse.
+
+name: anima
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-api-env: &api-env
+  ENVIRONMENT: prod
+  # L'API passe par PgBouncer…
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@pgbouncer:6432/${POSTGRES_DB}
+  # …les migrations et Procrastinate attaquent Postgres en direct.
+  DATABASE_DIRECT_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  REDIS_URL: redis://redis:6379/0
+  JWT_PRIVATE_KEY_PATH: /run/secrets/jwt/jwt_private.pem
+  JWT_PUBLIC_KEY_PATH: /run/secrets/jwt/jwt_public.pem
+  JWT_KEY_ID: ${JWT_KEY_ID:-anima-k1}
+  TMDB_API_KEY: ${TMDB_API_KEY:-}
+  # L'API prépare le flux via le réseau interne, mais renvoie au lecteur une
+  # URL publique — celle que NPM expose — puisque c'est le client qui lira.
+  STREAMER_URL: http://streamer:8002
+  STREAMER_PUBLIC_URL: ${STREAMER_PUBLIC_URL:-}
+  STREAMER_SECRET: ${STREAMER_SECRET:-}
+  FEED_ALLOWED_HOSTS: ${FEED_ALLOWED_HOSTS:-nyaa.si,www.nyaa.si}
+  METRICS_TOKEN: ${METRICS_TOKEN:-}
+  TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_JSON: "true"
+
+services:
+  # ──────────────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: anima/api:${IMAGE_TAG:-latest}
+    command: >
+      gunicorn anima.main:app
+      --config /app/gunicorn.conf.py
+    environment: *api-env
+    volumes:
+      - ./secrets:/run/secrets/jwt:ro
+    depends_on:
+      pgbouncer: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    ports:
+      # Ouvert sur toutes les interfaces : c'est Nginx Proxy Manager — déjà
+      # en place sur le NAS — qui termine le HTTPS et relaie vers ce port,
+      # exactement comme pour les autres services qu'il expose. Ce port ne
+      # doit pas être redirigé depuis la box : seuls 80/443 vers NPM le sont.
+      # 8000 est déjà pris sur le NAS — 8001 par défaut ici aussi, pour
+      # rester cohérent avec docker-compose.allinone.yml.
+      - "${API_PORT:-8001}:8000"
+    healthcheck:
+      # /ready interroge réellement Postgres et Redis. Une sonde qui se
+      # contenterait de répondre 200 laisserait l'orchestrateur envoyer du
+      # trafic vers un conteneur incapable de servir quoi que ce soit.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ready', timeout=4).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 1G}
+    logging: *default-logging
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Passerelle BitTorrent → HTTP : c'est elle qui rend un torrent lisible
+  # par mpv, qui ne sait pas résoudre un lien `magnet:`.
+  #
+  # Aucun transcodage — mpv lit nativement le MKV, le H.264 et le HEVC. On
+  # sert les octets tels quels, en honorant les requêtes `Range` pour que le
+  # déplacement dans la vidéo reste possible.
+  #
+  # Le port est publié parce que le lecteur y accède **en direct** : faire
+  # transiter la vidéo par l'API doublerait la bande passante et occuperait
+  # un worker pendant toute la lecture. C'est aussi pourquoi le chemin de
+  # lecture est signé (`STREAMER_SECRET`) : sans cela, ce service serait un
+  # relais ouvert. Comme pour l'API, seul NPM doit l'exposer vers l'extérieur.
+  streamer:
+    build:
+      context: ./streamer
+      dockerfile: Dockerfile
+    image: anima/streamer:${IMAGE_TAG:-latest}
+    environment:
+      STREAMER_PORT: "8002"
+      STREAMER_SECRET: ${STREAMER_SECRET:-}
+      STREAMER_IDLE_MS: ${STREAMER_IDLE_MS:-900000}
+    volumes:
+      - streamer_data:/data/torrents
+    ports:
+      - "${STREAMER_PORT:-8002}:8002"
+    restart: unless-stopped
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        # Le téléchargement est gourmand en réseau, pas en calcul : on ne
+        # transcode rien.
+        limits: {cpus: "1.5", memory: 1G}
+    logging: *default-logging
+
+  # ──────────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      # Checksums de pages : détecte une corruption disque silencieuse.
+      # Impossible à activer après coup sans reconstruire le cluster.
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    shm_size: 256mb
+    deploy:
+      resources:
+        limits: {cpus: "4.0", memory: 4G}
+    logging: *default-logging
+
+  # ──────────────────────────────────────────────────────────────────────
+  # La pièce qui rend l'ensemble scalable.
+  #
+  #   max_client_conn    = 10000 → connexions *clientes* acceptées
+  #   default_pool_size  =    25 → connexions *serveur* réellement ouvertes
+  #
+  # Soit un rapport de 400:1. C'est ce qui permet d'encaisser des milliers de
+  # clients mobiles avec un Postgres réglé à 100 connexions — d'autant que
+  # l'API est asynchrone et libère sa connexion entre deux requêtes.
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ${POSTGRES_DB}
+      LISTEN_PORT: "6432"
+      # Mode « transaction » : la connexion serveur est rendue au pool à
+      # chaque COMMIT, au lieu d'être monopolisée pour toute la session.
+      # C'est ce mode qui interdit les prepared statements côté asyncpg
+      # (voir anima/db/session.py).
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "10000"
+      DEFAULT_POOL_SIZE: "25"
+      MIN_POOL_SIZE: "5"
+      RESERVE_POOL_SIZE: "5"
+      RESERVE_POOL_TIMEOUT: "3"
+      MAX_DB_CONNECTIONS: "90"
+      SERVER_IDLE_TIMEOUT: "600"
+      QUERY_WAIT_TIMEOUT: "20"
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,options
+      AUTH_TYPE: scram-sha-256
+      ADMIN_USERS: ${POSTGRES_USER}
+      STATS_USERS: ${POSTGRES_USER},pgbouncer_exporter
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+    logging: *default-logging
+
+  # ──────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    command: redis-server /usr/local/etc/redis/redis.conf
+    volumes:
+      - redis_data:/data
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1G}
+    logging: *default-logging
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Collecte périodique Nyaa / TMDB / AniList. Tâches idempotentes : Redis
+  # suffit comme file, un rejeu ne peut pas dupliquer de données.
+  worker-arq:
+    image: anima/api:${IMAGE_TAG:-latest}
+    command: arq anima.workers.arq_worker.WorkerSettings
+    environment: *api-env
+    volumes:
+      - ./secrets:/run/secrets/jwt:ro
+    depends_on:
+      pgbouncer: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+    deploy:
+      # Un seul exemplaire : les tâches cron ne doivent pas se dédoubler.
+      # Monter en charge se fait par `max_jobs`, pas par réplication.
+      replicas: 1
+      resources:
+        limits: {cpus: "1.0", memory: 1G}
+    logging: *default-logging
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Tâches enfilées *dans* une transaction métier. Connexion directe à
+  # Postgres : Procrastinate utilise LISTEN/NOTIFY, incompatible avec le
+  # mode transaction de PgBouncer.
+  worker-procrastinate:
+    image: anima/api:${IMAGE_TAG:-latest}
+    command: procrastinate --app anima.workers.procrastinate_app.app worker --concurrency 4
+    environment: *api-env
+    depends_on:
+      postgres: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+    logging: *default-logging
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Migrations : exécutées une fois puis le conteneur s'arrête. En direct sur
+  # Postgres, jamais via PgBouncer (DDL + advisory locks).
+  migrate:
+    image: anima/api:${IMAGE_TAG:-latest}
+    command: alembic upgrade head
+    environment: *api-env
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+    logging: *default-logging
+
+  # ══════════════════════════════════════════════════════════════════════
+  # Observabilité — c'est ici qu'on voit le nombre de connexions actives.
+  # ══════════════════════════════════════════════════════════════════════
+  prometheus:
+    image: prom/prometheus:latest
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"   # jamais exposé publiquement
+    restart: unless-stopped
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_INSTALL_PLUGINS: ""
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on: [prometheus]
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Les trois exportateurs ci-dessous sont ce qui rend visible la santé réelle
+  # de l'infrastructure. Sans eux, Prometheus ne verrait que les métriques
+  # applicatives et l'on découvrirait la saturation du pool par une panne.
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:latest
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Expose pgbouncer_pools_* : clients en attente, connexions serveur
+  # utilisées. C'est LA métrique à surveiller — si `cl_waiting` décolle, le
+  # pool est trop petit et les utilisateurs attendent.
+  pgbouncer-exporter:
+    image: prometheuscommunity/pgbouncer-exporter:latest
+    command:
+      - --pgBouncer.connectionString=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@pgbouncer:6432/pgbouncer?sslmode=disable
+    depends_on:
+      pgbouncer: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *default-logging
+
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *default-logging
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+  streamer_data:
+
+networks:
+  default:
+    name: anima_net
