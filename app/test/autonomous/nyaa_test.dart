@@ -313,6 +313,26 @@ void main() {
       part.id: 10,
     });
     expect(await correct.available([part], mapping), {part.id});
+    final anime = Anime(
+      id: part.id,
+      canonicalTitle: part.canonicalTitle,
+      kind: 'tv',
+      status: 'releasing',
+      numberOfSeasons: 1,
+      episodes: const [],
+    );
+    final ep = Episode(
+      id: '${part.id}:s1:e10',
+      seasonNumber: 1,
+      episodeNumber: 10,
+    );
+    final playable = await correct.sources(
+      anime,
+      ep,
+      _prefs,
+      numbering: await mapping(ep.id),
+    );
+    expect(playable.defaultSource?.infoHash, 'a' * 40);
   });
 
   test('un numéro absolu associé à deux épisodes locaux est ambigu', () async {
@@ -725,6 +745,12 @@ void main() {
         unorderedEquals(['0', '1', '2']),
       );
       expect(result.defaultSource?.flags, contains('batch'));
+      expect(
+        result.candidates
+            .where((s) => s.flags.contains('unbounded_batch'))
+            .map((s) => s.infoHash[0]),
+        ['0'],
+      );
       expect(result.seasonNumber, 2);
       expect(result.episodeNumber, 10);
     },

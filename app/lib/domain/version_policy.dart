@@ -33,17 +33,20 @@ List<String> _playable(EpisodeSource s) {
   final audio = s.audioLangs.map(normalizeLang).nonNulls.toSet();
   final subs = s.subLangs.map(normalizeLang).nonNulls.toSet();
   final dub = audio.contains('fr') || (audio.isEmpty && kind == 'vf');
-  final sub =
-      subs.contains('fr') ||
-      (subs.isEmpty && (kind == 'vostfr' || kind == 'subfrench'));
-  final original = audio.contains('ja')
+  final explicit = kind == 'vostfr' || kind == 'subfrench';
+  final sub = subs.contains('fr') || (s.subLangs.isEmpty && explicit);
+  // MULTI seul ne désigne pas laquelle des pistes est originale.
+  final original = audio.contains('ja') || (explicit && s.audioLangs.isEmpty)
       ? 'ja'
-      : audio.where((a) => a != 'fr').firstOrNull;
-  return [
-    if (sub && (original != null || audio.isEmpty)) original ?? 'ja',
-    if (dub) 'fr',
-  ];
+      : explicit
+      ? audio.where((a) => a != 'fr').firstOrNull
+      : null;
+  return [if (sub && original != null) original, if (dub) 'fr'];
 }
+
+/// Un MULTI sans piste originale identifiée ne suffit pas pour la découverte.
+bool hasVostfr(EpisodeSource source) =>
+    _playable(source).any((lang) => lang != 'fr');
 
 String? audioFor(
   EpisodeSource source, {

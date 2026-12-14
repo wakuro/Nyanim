@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/di/providers.dart';
+import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/anime.dart';
 import 'title_search.dart';
 
@@ -13,6 +14,8 @@ final searchRevisionProvider = Provider((ref) => Object());
 final browseIndexProvider = StreamProvider.autoDispose<Map<String, AnimeCard>>((
   ref,
 ) {
+  final repo = ref.watch(catalogRepositoryProvider);
+  if (repo is LocalCatalog) return repo.watchBrowseIndex();
   return ref.watch(catalogCacheDaoProvider).watchCardIndex();
 });
 

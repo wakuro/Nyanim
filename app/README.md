@@ -14,6 +14,12 @@ La déconnexion rétablit le profil local.
 
 ### Accueil et fiches
 
+L'accueil, Explorer, le planning et la recherche n'affichent que les films
+et saisons dont une source active confirme la VOSTFR pour au moins un épisode.
+Une VF seule ou un MULTI sans sous-titres français confirmés ne suffit pas.
+Les confirmations locales sont valables 24 heures. La bibliothèque, l'historique
+et les reprises restent accessibles même si la source est désactivée.
+
 **Voir tout** ouvre la grille de chaque catégorie. Pour les tendances, les
 animés de la saison et les films populaires, la suite se charge à l'approche
 du bas de page. Les autres grilles affichent la liste complète disponible
@@ -21,16 +27,18 @@ sur l'appareil, y compris les résultats des instances personnelles.
 
 **À suivre** apparaît sous les reprises quand une série déjà regardée a eu
 une diffusion cette semaine. La carte propose l'épisode qui suit le dernier
-terminé, même si plusieurs sont sortis depuis. Dès la première position de
+terminé, même si plusieurs sont sortis depuis. Sa VOSTFR doit être disponible
+chez Tsundere-Raws ou un autre groupe. Si le 11 manque, la carte attend le 11
+au lieu de proposer le 12. Dès la première position de
 lecture enregistrée, il passe dans **Continuer à regarder**. Les deux rangées
 utilisent les mêmes vignettes horizontales et le suivi du profil actif.
 
 **Derniers épisodes sortis**, juste après le top 10, présente les vingt
-premières séries par date de diffusion décroissante. **Voir tout** donne accès
-aux autres séries du calendrier AniList des sept derniers jours. Une seule
-carte par série affiche le numéro et l'heure locale de la dernière diffusion.
-Les séries longues toujours en cours sont incluses. L'accueil se rafraîchit
-toutes les quinze minutes. Un nouvel envoi sur Nyaa ne modifie pas cet ordre.
+dernières sorties VOSTFR du compte **Tsundere-Raws** sur Nyaa. **Voir tout**
+donne accès aux publications vérifiées des sept derniers jours. Une seule carte
+par série indique l'épisode effectivement publié et l'heure locale de publication.
+Les encodages supplémentaires, les films et les intégrales sont exclus de ce
+classement. L'accueil se rafraîchit toutes les quinze minutes.
 
 Le titre français de TMDB est prioritaire. Sur un appareil en français,
 Nyanim affiche aussi le synopsis français de l'œuvre et les résumés des
@@ -248,7 +256,9 @@ progressions, cache, outbox et curseur. Drift v10 reprend les identifiants
 historiques et les mutations en attente des bases par compte, puis réinitialise
 le curseur. Le passage de v10 à v11 ajoute les textes français, les studios,
 les informations de qualité des fonds et les numéros de diffusion dans le
-cache local, en conservant le curseur et l'outbox. Côté serveur, appliquer
+cache local, en conservant le curseur et l'outbox. La v12 ajoute les preuves
+de disponibilité VOSTFR, propres à l'appareil et exclues de la synchronisation.
+Côté serveur, appliquer
 la migration `0016_portable_sync` avant
 d'utiliser la V2. Une instance V1 seule laisse la file en attente. Voir le
 [protocole](../contracts/sync-protocol.md) pour les limites de la transition.

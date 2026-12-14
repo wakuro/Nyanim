@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:drift/drift.dart' show Value;
+import 'package:drift/drift.dart' show ComparableExpr, Value;
+import 'package:pool/pool.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/result.dart';
@@ -18,7 +19,7 @@ import '../../domain/title_search.dart';
 import '../../features/player/skip_segments.dart';
 import '../local/daos/catalog_cache_dao.dart';
 import '../local/database.dart'
-    show CachedAnimesCompanion, CachedEpisodesCompanion;
+    show CachedAnimesCompanion, CachedEpisodesCompanion, VostfrProof;
 import '../local/local_torrent_engine.dart';
 import 'local_edits.dart';
 import 'metadata.dart';
@@ -28,6 +29,7 @@ import 'plugins.dart';
 import 'source_accounts.dart';
 
 part 'catalog_enrichment.dart';
+part 'availability.dart';
 
 const _unavailable = AppFailure(
   code: 'source_unavailable',
@@ -93,6 +95,8 @@ class LocalCatalog
   // Cette correspondance ne sort pas de la session de lecture locale.
   final _routes = <(String, String), ({String episode, String origin})>{};
   int _revision = 0;
+  final _checks = Pool(4);
+  final _checking = <(String, String), Future<void>>{};
 
   Future<PersonalApi> _api(SourcePlugin plugin) async =>
       PersonalApi(plugin, await accounts.client(plugin), cache);
@@ -107,17 +111,25 @@ class LocalCatalog
   /// La liste des tâches détermine l'ordre, indépendamment de la latence.
   Future<Result<List<T>, AppFailure>> _merge<T>(
     Future<List<T>> Function() main,
-    Future<List<T>> Function(PersonalApi) read,
-  ) async {
+    Future<List<T>> Function(PersonalApi) read, {
+    Future<List<T>> Function()? withoutNyaa,
+  }) async {
     final plugins = await store.all();
     final tasks = <Future<List<T>?>>[];
+    if (withoutNyaa != null &&
+        plugins.any((p) => p.active) &&
+        !plugins.any((p) => p.isNyaa && p.active)) {
+      tasks.add(_optional(withoutNyaa));
+    }
     for (final plugin in plugins) {
+      if (!plugin.active) continue;
       if (plugin.isNyaa) {
         tasks.add(_optional(main));
-      } else if (plugin.active) {
+      } else {
         tasks.add(_optional(() async => read(await _api(plugin))));
       }
     }
+    if (tasks.isEmpty) return Result.ok(<T>[]);
     final batches = (await Future.wait(tasks)).nonNulls;
     if (batches.isEmpty) return const Result.err(_unavailable);
     return Result.ok(batches.expand((b) => b).toList());
@@ -125,16 +137,45 @@ class LocalCatalog
 
   @override
   Stream<List<HomeSection>> watchHomeSections() =>
-      cache.watchHomeSections().map(
-        (sections) => [
-          for (final section in sections)
-            if (section.key != 'nyaa' &&
-                !section.key.endsWith(':latest_episodes') &&
-                (section.key != 'latest_episodes' ||
-                    section.episodeNumbers.isNotEmpty))
-              section,
-        ],
-      );
+      _withExpiry(cache.watchHomeSections()).asyncMap(_visibleSections);
+
+  Stream<Map<String, AnimeCard>> watchBrowseIndex() =>
+      _withExpiry(cache.watchCardIndex()).asyncMap((index) async {
+        final ids = await confirmedIds();
+        return {
+          for (final c in index.values)
+            if (ids.contains(c.id)) c.id: c,
+        };
+      });
+
+  Stream<List<ContinueWatchingItem>> watchNextEpisodes() {
+    final db = store.db;
+    final updates = db.customSelect(
+      'SELECT 1',
+      readsFrom: {
+        db.cachedHomeSections,
+        db.cachedEpisodes,
+        db.episodeProgressTable,
+        db.animeStates,
+        db.sourcePlugins,
+      },
+    );
+    return _withExpiry(updates.watch()).asyncMap((_) => _nextEpisodes());
+  }
+
+  Future<({List<AnimeCard> items, bool hasNext})> categoryPage(
+    String key,
+    int page,
+  ) async {
+    if (!(await store.all()).any((p) => p.active && p.isNyaa)) {
+      return (items: <AnimeCard>[], hasNext: false);
+    }
+    final raw = await metadata.categoryPage(key, page);
+    final items = await _verified(raw.items);
+    await cache.upsertCards(items);
+    return (items: items, hasNext: raw.hasNext);
+  }
+
   @override
   Stream<List<ContinueWatchingItem>> watchContinueWatching() =>
       cache.watchContinueWatching(limit: null);
@@ -142,14 +183,19 @@ class LocalCatalog
   @override
   Future<Result<List<HomeSection>, AppFailure>> refreshHome() async {
     final revision = ++_revision;
-    final result = await _merge(metadata.home, (api) => api.home());
+    final result = await _merge(
+      metadata.home,
+      (api) => api.home(),
+      withoutNyaa: () async => (await metadata.home())
+          .where((s) => s.key == 'latest_episodes')
+          .toList(),
+    );
     final sections = result.valueOrNull;
-    if (sections == null || revision != _revision) return result;
-    if (sections.isNotEmpty) await cache.replaceHomeSections(sections);
-    if ((await store.all()).any((p) => p.isNyaa && p.active)) {
-      unawaited(_optional(nyaa.latest));
+    if (sections == null) return result;
+    if (revision != _revision) {
+      return Result.ok(await watchHomeSections().first);
     }
-    return result;
+    return Result.ok(await _refreshVerified(sections, revision));
   }
 
   @override
@@ -247,7 +293,16 @@ class LocalCatalog
     final result = await _merge(() => _searchPublic(query, request), (
       api,
     ) async {
-      final hits = await api.search(query.trim());
+      final raw = await api.search(query.trim());
+      final allowed = (await _verified(
+        raw.map((h) => h.toCard()),
+        owner: api.plugin,
+        unimported: {
+          for (final h in raw)
+            if (!h.isCatalogued) h.toCard().id,
+        },
+      )).map((c) => c.id).toSet();
+      final hits = raw.where((h) => allowed.contains(h.toCard().id)).toList();
       request.publish(
         hits.where((h) => h.isCatalogued).map((h) => h.toCard()).toList(),
       );
@@ -264,17 +319,20 @@ class LocalCatalog
     });
     final hits = result.valueOrNull;
     if (hits == null) {
-      final cached = (await cache.watchCardIndex().first).values.where(
+      final cached = (await watchBrowseIndex().first).values.where(
         TitleSearch(query).matches,
       );
       return cached.isEmpty ? result : Result.ok(cached.map(_hit).toList());
     }
     final seen = <String>{};
+    // Une source a pu être désactivée pendant la recherche des alias.
+    final visible = await confirmedIds();
     final unique =
         [
               ...hits.where((h) => h.isCatalogued),
               ...hits.where((h) => !h.isCatalogued),
             ]
+            .where((hit) => visible.contains(hit.toCard().id))
             .where(
               (hit) => seen.add(
                 hit.tmdbId == null
@@ -296,7 +354,7 @@ class LocalCatalog
     _SearchRequest request,
   ) async {
     final search = TitleSearch(query);
-    final cards = await metadata.search(query);
+    final cards = await _verified(await metadata.search(query));
     await cache.upsertCards(cards, fromSearch: true);
     request.publish(cards);
     bool exact(AnimeCard c) => [
@@ -330,7 +388,7 @@ class LocalCatalog
         );
       }),
     );
-    final extra = more.expand((batch) => batch).toList();
+    final extra = await _verified(more.expand((batch) => batch));
     await cache.upsertCards(extra, fromSearch: true);
     request.publish(extra);
     return [
@@ -357,8 +415,13 @@ class LocalCatalog
   );
 
   @override
-  Future<Result<List<AnimeCard>, AppFailure>> search(String query) =>
-      _request(query).first.future;
+  Future<Result<List<AnimeCard>, AppFailure>> search(String query) async {
+    final first = await _request(query).first.future;
+    final visible = await confirmedIds();
+    return first.map(
+      (cards) => cards.where((c) => visible.contains(c.id)).toList(),
+    );
+  }
 
   @override
   Future<Result<AnimeCard, AppFailure>> importAnime(
@@ -391,6 +454,10 @@ class LocalCatalog
     final result = await _merge(metadata.schedule, (api) => api.schedule());
     final rows = result.valueOrNull;
     if (rows != null) {
+      final ids = (await _verified(rows.map((e) => e.anime)))
+          .map((c) => c.id)
+          .toSet();
+      rows.removeWhere((e) => !ids.contains(e.anime.id));
       rows.sort((a, b) => a.airsAt.compareTo(b.airsAt));
       await cache.upsertCards(rows.map((e) => e.anime).toList());
     }
@@ -455,7 +522,17 @@ class LocalCatalog
     for (final plugin in active) {
       if (plugin.isNyaa) {
         if (LocalTorrentEngine.supported) {
-          tasks.add(_optional(() => _nyaaSources(anime, episode, preferences)));
+          tasks.add(
+            _optional(() async {
+              final batch = await _nyaaSources(anime, episode, preferences);
+              if (!stopped) {
+                await _optional(
+                  () => _rememberSources(plugin, id, episodeId, batch),
+                );
+              }
+              return batch;
+            }),
+          );
         } else {
           failure = _mobile;
         }
@@ -481,6 +558,9 @@ class LocalCatalog
               }
               final batch = await api.sources(target, untilCancelled);
               if (stopped) return null;
+              await _optional(
+                () => _rememberSources(plugin, id, episodeId, batch),
+              );
               for (final source in [
                 if (batch.defaultSource != null) batch.defaultSource!,
                 ...batch.sourcesByResolution.values.expand((e) => e),

@@ -246,6 +246,7 @@ class _Release {
       leechers: leechers,
       flags: [
         if (batch) 'batch',
+        if (batch && first == null) 'unbounded_batch',
         if (RegExp(r'\bmulti\b').hasMatch(tags)) 'multilingual',
       ],
       supportsInlineLanguageSwitch: audio.length > 1,

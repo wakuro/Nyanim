@@ -6,6 +6,31 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'v11 : les anciennes fiches ne constituent pas une preuve VOSTFR',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('nyanim-v11-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/old.db');
+      final old = AppDatabase.forTesting(NativeDatabase(file));
+      await old.customStatement('DROP TABLE IF EXISTS vostfr_proofs');
+      await old.customStatement(
+        "INSERT INTO cached_animes(id,canonical_title) VALUES ('anilist:1','Titre')",
+      );
+      await old.customStatement('PRAGMA user_version=11');
+      await old.close();
+      final db = AppDatabase.forTesting(NativeDatabase(file));
+      addTearDown(db.close);
+      expect(
+        await db.customSelect('SELECT * FROM vostfr_proofs').get(),
+        isEmpty,
+      );
+      expect(
+        (await db.catalogCacheDao.getCard('anilist:1'))?.displayTitle,
+        'Titre',
+      );
+    },
+  );
   test('v9 : les clés du cache et du lot en vol rejoignent le suivi portable, saison spéciale comprise', () async {
     final dir = await Directory.systemTemp.createTemp('nyanim-v9-');
     addTearDown(() => dir.delete(recursive: true));

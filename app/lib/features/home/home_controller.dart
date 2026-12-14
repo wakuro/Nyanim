@@ -41,17 +41,9 @@ final continueWatchingProvider = StreamProvider<List<ContinueWatchingItem>>((
 
 final nextEpisodesProvider =
     StreamProvider.autoDispose<List<ContinueWatchingItem>>((ref) {
-      final latest = ref
-          .watch(homeSectionsProvider)
-          .valueOrNull
-          ?.where((s) => s.key == 'latest_episodes')
-          .firstOrNull;
-      if (latest == null || latest.airedAt.isEmpty) {
-        return Stream.value(const []);
-      }
       final repo = ref.watch(homeRepositoryProvider);
       if (repo is! LocalCatalog) return Stream.value(const []);
-      return repo.cache.watchNextEpisodes(latest);
+      return repo.watchNextEpisodes();
     });
 
 /// Les suites ont souvent leur propre fiche S01 sur AniList. La coordonnée

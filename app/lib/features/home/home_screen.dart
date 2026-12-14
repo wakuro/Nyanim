@@ -19,6 +19,7 @@ import 'home_controller.dart';
 import 'widgets/continue_watching_rail.dart';
 import '../catalog/menus/anime_menu.dart';
 import '../catalog/catalog_controller.dart';
+import '../search/browse_index.dart';
 import 'widgets/hero_carousel.dart';
 import 'widgets/home_rail.dart';
 import 'widgets/ranked_poster.dart';
@@ -95,7 +96,9 @@ class HomeScreen extends ConsumerWidget {
       ref.invalidate(homeRefreshProvider);
     }
 
-    if (!sections.any((s) => s.items.isNotEmpty) && continueItems.isEmpty) {
+    if (!sections.any((s) => s.items.isNotEmpty) &&
+        continueItems.isEmpty &&
+        nextItems.isEmpty) {
       return _ColdStart(
         loading: refresh.isLoading || cached.isLoading || watching.isLoading,
         failed: refresh.hasError || cached.hasError || watching.hasError,
@@ -242,7 +245,7 @@ class _SectionRail extends ConsumerWidget {
     'for_you' => 'd\'après les œuvres que vous avez aimées',
     'top_month' => 'les tendances du moment',
     'current_season' => 'la saison en cours',
-    'latest_episodes' => 'diffusés ces sept derniers jours',
+    'latest_episodes' => 'Tsundere-Raws · VOSTFR · 7 derniers jours',
     _ => null,
   };
 }

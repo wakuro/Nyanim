@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/di/providers.dart';
+import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/anime.dart';
 import '../../domain/entities/simulcast_entry.dart';
 import '../../domain/repositories/catalog_repository.dart';
@@ -89,9 +90,14 @@ class SimulcastController
       if (!mounted || _received != null) return;
       final raw = prefs.getString(_key);
       if (raw != null) {
+        final ids = _catalog is LocalCatalog
+            ? await _catalog.confirmedIds()
+            : null;
+        if (!mounted || _received != null) return;
         state = AsyncData([
           for (final item in jsonDecode(raw) as List)
-            _decode(item as Map<String, dynamic>),
+            if (ids == null || ids.contains(item['id']))
+              _decode(item as Map<String, dynamic>),
         ]);
       }
     } on Exception {

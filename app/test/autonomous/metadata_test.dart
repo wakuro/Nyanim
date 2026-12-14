@@ -49,6 +49,39 @@ MetadataClient _client(Object Function(RequestOptions) respond) {
 }
 
 void main() {
+  test('une limite ani.zip interrompt les autres requêtes de correspondance du lot', () async {
+    final dio = Dio();
+    var count = 0;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          count++;
+          handler.reject(
+            DioException(
+              requestOptions: request,
+              response: Response(
+                requestOptions: request,
+                statusCode: 429,
+                headers: Headers.fromMap({
+                  'retry-after': ['60'],
+                }),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    final client = MetadataClient(dio);
+    await expectLater(
+      client.numbering('anilist:1:s1:e1'),
+      throwsA(isA<DioException>()),
+    );
+    await expectLater(
+      client.numbering('anilist:2:s1:e1'),
+      throwsA(isA<Exception>()),
+    );
+    expect(count, 1);
+  });
   test(
     'numérotation de diffusion TVDB indépendante du découpage TMDB',
     () async {

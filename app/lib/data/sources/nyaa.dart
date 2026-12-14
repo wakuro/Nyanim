@@ -215,7 +215,10 @@ class NyaaClient {
       final hints = aliases
           .map(_season.firstMatch)
           .nonNulls
-          .where((m) => m.start > 0 && m.end == m.input.length)
+          .where(
+            (m) =>
+                m.start > 0 && (m.end == m.input.length || broadcast != null),
+          )
           .toList();
       final numbers = hints.map((m) => int.parse(m[1] ?? m[2]!)).toSet();
       if (numbers.length == 1 &&

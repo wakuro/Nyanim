@@ -27,13 +27,29 @@ class MetadataClient {
   final _seasons = _Recent<(int, int), Map<int, EpisodeText>>(8);
   final _artwork = _Recent<String, PublicArtwork>(64);
   final _pages = Pool(3);
+  DateTime? _mappingRetryAt;
   late final _index = _SeasonIndex(_dio);
 
   Future<_Json> _mapping(String number) => _mappings.read(number, () async {
-    final response = await _dio.get<Object?>(
-      'https://api.ani.zip/mappings',
-      queryParameters: {'anilist_id': number},
-    );
+    if (_mappingRetryAt?.isAfter(DateTime.now()) == true) {
+      throw const FormatException('Correspondances temporairement limitées');
+    }
+    final Response<Object?> response;
+    try {
+      response = await _dio.get<Object?>(
+        'https://api.ani.zip/mappings',
+        queryParameters: {'anilist_id': number},
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 429) {
+        final value = error.response?.headers.value('retry-after');
+        final seconds = int.tryParse(value ?? '') ?? 60;
+        _mappingRetryAt = DateTime.now().add(
+          Duration(seconds: seconds.clamp(1, 3600)),
+        );
+      }
+      rethrow;
+    }
     final body = response.data;
     if (body is! _Json ||
         body['mappings'] is! _Json ||

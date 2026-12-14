@@ -5,8 +5,6 @@ import 'package:anima/core/result.dart';
 import 'package:anima/core/theme/app_theme.dart';
 import 'package:anima/data/remote/api_client.dart';
 import 'package:anima/data/sources/local_catalog.dart';
-import 'package:anima/data/sources/metadata.dart';
-import 'package:anima/data/local/daos/catalog_cache_dao.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/continue_watching.dart';
 import 'package:anima/domain/entities/user_anime_state.dart';
@@ -18,6 +16,7 @@ import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/home/home_screen.dart';
 import 'package:anima/features/home/widgets/hero_carousel.dart';
 import 'package:anima/features/home/widgets/continue_watching_rail.dart';
+import 'package:anima/features/search/browse_index.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -30,10 +29,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _Repository extends Mock implements HomeRepository {}
 
 class _Local extends Mock implements LocalCatalog {}
-
-class _Metadata extends Mock implements MetadataClient {}
-
-class _Cache extends Mock implements CatalogCacheDao {}
 
 class _Catalog extends Mock implements CatalogRepository {}
 
@@ -195,13 +190,12 @@ void main() {
     t,
   ) async {
     final repo = _Local();
-    final meta = _Metadata();
-    final cache = _Cache();
-    when(() => repo.metadata).thenReturn(meta);
-    when(() => repo.cache).thenReturn(cache);
-    when(() => cache.upsertCards(any())).thenAnswer((_) async {});
+    final visible = StreamController<Map<String, AnimeCard>>();
+    addTearDown(visible.close);
+    visible.add({'11': premium('11')});
+    when(() => repo.watchNextEpisodes()).thenAnswer((_) => Stream.value([]));
     var requests = 0;
-    when(() => meta.categoryPage('top_month', 2)).thenAnswer((_) async {
+    when(() => repo.categoryPage('top_month', 2)).thenAnswer((_) async {
       if (++requests == 1) throw const FormatException();
       return (items: [premium('11')], hasNext: false);
     });
@@ -211,6 +205,7 @@ void main() {
       size: const Size(390, 750),
       overrides: [
         homeRepositoryProvider.overrideWithValue(repo),
+        browseIndexProvider.overrideWith((_) => visible.stream),
         homeRefreshProvider.overrideWith((_) async {}),
         heroItemsProvider.overrideWith((_) => []),
         continueWatchingProvider.overrideWith((_) => Stream.value([])),
@@ -241,6 +236,9 @@ void main() {
     await t.drag(find.byType(CustomScrollView).first, const Offset(0, -500));
     await t.pumpAndSettle();
     expect(find.text('Titre 11'), findsOneWidget);
+    visible.add({});
+    await t.pumpAndSettle();
+    expect(find.text('Titre 11'), findsNothing);
   });
   testWidgets(
     'À suivre, top et sorties : ordre, date, badge, et grille voir tout',

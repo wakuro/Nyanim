@@ -107,15 +107,18 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     if (!_more || _loading || !mounted) return;
     final repo = ref.read(homeRepositoryProvider);
     if (repo is! LocalCatalog) return;
+    final revision = ref.read(searchRevisionProvider);
     setState(() {
       _loading = true;
       _failed = false;
     });
     try {
-      final page = await repo.metadata.categoryPage(keyName, _page);
-      if (!mounted || ref.read(homeRepositoryProvider) != repo) return;
-      await repo.cache.upsertCards(page.items);
-      if (!mounted) return;
+      final page = await repo.categoryPage(keyName, _page);
+      if (!mounted ||
+          ref.read(homeRepositoryProvider) != repo ||
+          ref.read(searchRevisionProvider) != revision) {
+        return;
+      }
       setState(() {
         for (final card in page.items) {
           _extra[card.id] = card;
@@ -127,7 +130,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         WidgetsBinding.instance.addPostFrameCallback((_) => _checkPage());
       }
     } on Exception {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && ref.read(searchRevisionProvider) == revision) {
+        setState(() => _failed = true);
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -135,13 +140,24 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sections = ref.watch(homeSectionsProvider).valueOrNull;
     final section =
-        ref
-            .watch(homeSectionsProvider)
-            .valueOrNull
-            ?.where((s) => s.key == keyName)
-            .firstOrNull ??
-        widget.initial;
+        sections?.where((s) => s.key == keyName).firstOrNull ??
+        (sections == null
+            ? widget.initial
+            : HomeSection(key: keyName, title: widget.initial.title));
+    ref.listen(searchRevisionProvider, (_, _) {
+      setState(() {
+        _extra.clear();
+        _failed = false;
+        _page = 2;
+        _more = const {
+          'top_month',
+          'current_season',
+          'movies',
+        }.contains(keyName);
+      });
+    });
     final episodes = switch (keyName) {
       'resume' =>
         ref.watch(continueWatchingProvider).valueOrNull ??
@@ -154,9 +170,13 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     final rail = episodes == null
         ? null
         : _episodeRail(context, ref, episodes, upNext: keyName == 'up_next');
+    final index = _extra.isEmpty
+        ? null
+        : ref.watch(browseIndexProvider).valueOrNull;
     final cards = {
       for (final c in section.items) c.id: c,
-      ..._extra,
+      for (final id in _extra.keys)
+        if (index?[id] case final card?) id: card,
     }.values.toList();
     final count = episodes?.length ?? cards.length;
     final scale = MediaQuery.textScalerOf(context);

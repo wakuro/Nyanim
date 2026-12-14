@@ -30,6 +30,23 @@ EpisodeSource version(
 );
 
 void main() {
+  test('la découverte impose la VO et les sous-titres français même si la VF est préférée', () {
+    final sources = [
+      version('vf', 'vf'),
+      version('subs anglais', 'vostfr', subs: ['eng']),
+      version('sans VO', 'multi', audio: ['fr'], subs: ['fr']),
+      version('sans preuve', 'multi'),
+      version('audio inconnu', 'multi', subs: ['fr']),
+      version('deux doublages', 'multi', audio: ['en', 'fr'], subs: ['fr']),
+      version('vo', 'vostfr'),
+      version('fansub', 'SUBFRENCH'),
+      version('deux', 'multi', audio: ['ja', 'fr'], subs: ['fra']),
+    ];
+    expect(sources.where(hasVostfr).map((s) => s.id), ['vo', 'fansub', 'deux']);
+    expect(rankVersions([sources[5]], const Preferences()).single.audioLangs, [
+      'fr',
+    ]);
+  });
   for (final dub in [true, false]) {
     test(
       'reclasse le MULTI après contradiction des pistes (VF prioritaire : $dub)',

@@ -211,6 +211,18 @@ class CachedHomeSections extends Table {
   Set<Column> get primaryKey => {key};
 }
 
+/// Cache local uniquement. Une preuve globale ne valide jamais un épisode.
+class VostfrProofs extends Table {
+  TextColumn get source => text()();
+  TextColumn get animeId => text()();
+  TextColumn get episodeId => text()();
+  DateTimeColumn get checkedAt => dateTime()();
+  DateTimeColumn get publishedAt => dateTime().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {source, animeId, episodeId};
+}
+
 /// Correspondances de catalogue privées, jamais incluses dans l'outbox.
 class SourceAliases extends Table {
   TextColumn get instance => text()();
@@ -246,6 +258,7 @@ class WatchedSessions extends Table {
     CachedEpisodes,
     CachedSeasons,
     CachedHomeSections,
+    VostfrProofs,
   ],
   daos: [AnimeStateDao, EpisodeProgressDao, SyncOutboxDao, CatalogCacheDao],
 )
@@ -256,7 +269,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 11;
+  int get schemaVersion => 12;
 
   /// Les anciennes migrations du cache étaient additives. Lire le schéma
   /// réel permet aussi de reprendre une migration interrompue.
@@ -279,6 +292,7 @@ class AppDatabase extends _$AppDatabase {
       'CREATE INDEX IF NOT EXISTS cached_episode_order ON cached_episodes (anime_id, season_number, episode_number)',
     ),
     onUpgrade: (m, from, to) => transaction(() async {
+      if (from < 12) await m.createTable(vostfrProofs);
       if (from < 6) {
         await m.createTable(cachedAnimes);
         await m.createTable(cachedEpisodes);

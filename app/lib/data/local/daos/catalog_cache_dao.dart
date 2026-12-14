@@ -303,7 +303,12 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
   Stream<List<HomeSection>> watchHomeSections() {
     final query = customSelect(
       'SELECT * FROM cached_home_sections ORDER BY position',
-      readsFrom: {cachedHomeSections, cachedAnimes},
+      readsFrom: {
+        cachedHomeSections,
+        cachedAnimes,
+        attachedDatabase.sourcePlugins,
+        attachedDatabase.vostfrProofs,
+      },
     );
 
     return query.watch().asyncMap((result) async {
@@ -687,8 +692,16 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
 
   /// Index des métadonnées connues, pour parcourir le catalogue local.
   Stream<Map<String, AnimeCard>> watchCardIndex() {
-    return select(cachedAnimes)
+    return customSelect(
+          'SELECT * FROM cached_animes',
+          readsFrom: {
+            cachedAnimes,
+            attachedDatabase.vostfrProofs,
+            attachedDatabase.sourcePlugins,
+          },
+        )
         .watch()
+        .map((rows) => rows.map((r) => cachedAnimes.map(r.data)))
         .map((rows) => {for (final r in rows) r.id: _toCard(r)});
   }
 
