@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:anima/data/sources/nyaa.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/episode.dart';
 import 'package:anima/domain/entities/user.dart';
+import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -30,9 +33,11 @@ String _item(
   String key, {
   int seeds = 18,
   String size = '1.5 GiB',
+  DateTime? published,
 }) =>
     '''
 <item><title>$title</title><n:infoHash>${key * 40}</n:infoHash>
+${published == null ? '' : '<pubDate>${HttpDate.format(published).replaceFirst('GMT', '-0000')}</pubDate>'}
 <n:seeders>$seeds</n:seeders><n:leechers>4</n:leechers><n:size>$size</n:size></item>''';
 
 NyaaClient _client(String? Function(Uri uri) feed) {
@@ -49,8 +54,9 @@ NyaaClient _client(String? Function(Uri uri) feed) {
           Response<String>(
             requestOptions: options,
             statusCode: 200,
-            data:
-                '<rss xmlns:n="https://nyaa.si/xmlns/nyaa"><channel>$items</channel></rss>',
+            data: options.uri.queryParameters.containsKey('p')
+                ? '<table class="torrent-list"><tbody>$items</tbody></table>'
+                : '<rss xmlns:n="https://nyaa.si/xmlns/nyaa"><channel>$items</channel></rss>',
           ),
         );
       },
@@ -59,7 +65,430 @@ NyaaClient _client(String? Function(Uri uri) feed) {
   return NyaaClient(dio);
 }
 
+AnimeCard _card(
+  String id,
+  String title, {
+  String? alias,
+  int? year,
+  bool movie = false,
+  int? count,
+}) => AnimeCard(
+  id: id,
+  canonicalTitle: title,
+  titleEnglish: alias,
+  kind: movie ? 'movie' : 'tv',
+  status: 'releasing',
+  seasonYear: year,
+  episodeCount: count,
+);
+
+HomeSection _calendar(Map<AnimeCard, int> entries, DateTime aired) =>
+    HomeSection(
+      key: 'latest_episodes',
+      title: 'Derniers épisodes sortis',
+      items: entries.keys.toList(),
+      episodeNumbers: {for (final e in entries.entries) e.key.id: e.value},
+      airedAt: {for (final card in entries.keys) card.id: aired},
+    );
+
+String _row(String title, DateTime date, int id) =>
+    '''<tr><td>
+<a href="/view/$id#comments" title="Comments">3</a>
+<a href="/view/$id" title="$title">titre tronqué</a>
+</td><td data-timestamp="${date.millisecondsSinceEpoch ~/ 1000}"></td></tr>''';
+
+Future<BroadcastNumbering?> _unknown(String id) async => null;
+
 void main() {
+  final now = DateTime.fromMillisecondsSinceEpoch(
+    DateTime.now().millisecondsSinceEpoch ~/ 1000 * 1000,
+    isUtc: true,
+  );
+  DateTime ago(int hours) => now.subtract(Duration(hours: hours));
+  final card = _card(
+    'anilist:1',
+    'Ao no Hako 2nd Season',
+    alias: 'Blue Box Season 2',
+    count: 12,
+  );
+  final conan = _card('anilist:2', 'Case Closed');
+
+  test('sorties du compte : retard, doublons, ordre de première publication et page HTML ancienne', () async {
+    final requests = <Uri>[];
+    final client = _client((uri) {
+      requests.add(uri);
+      if (uri.queryParameters['p'] != null) {
+        return _row('Ao no Hako S02E11 VOSTFR 720p', ago(5), 10) +
+            _row('Blue Box S02E12 VOSTFR', ago(169), 9);
+      }
+      if (uri.queryParameters['u'] != 'Tsundere-Raws') {
+        return _item(
+          '[Tsundere-Raws] Blue Box S02E12 VOSTFR',
+          'f',
+          published: ago(1),
+        );
+      }
+      return _item('Blue Box S02E12 VF', 'a', published: ago(1)) +
+          _item('Blue Box S02E12 MULTi 1080p', 'b', published: ago(1)) +
+          _item(_multi.replaceFirst('E10', 'E11'), 'c', published: ago(2)) +
+          _item(
+            'Detective Conan EP1223 SUBFRENCH 1080p (VOSTFR, Case Closed)',
+            'd',
+            published: ago(4),
+          );
+    });
+    final result = await client.published(
+      _calendar({card: 12, conan: 1223}, ago(6)),
+      _unknown,
+    );
+    expect(result.episodeNumbers[card.id], 11);
+    expect(result.episodeNumbers[conan.id], 1223);
+    expect(result.items, [conan, card]);
+    expect(result.airedAt, {card.id: ago(5), conan.id: ago(4)});
+    expect(requests.map((u) => u.query), [
+      'page=rss&c=1_0&u=Tsundere-Raws',
+      'c=1_0&u=Tsundere-Raws&p=2',
+    ]);
+  });
+
+  test('sorties : ni pack, film, homonyme, numéro ambigu, ancien envoi, date absente ou future', () async {
+    final client = _client(
+      (_) =>
+          [
+                'Blue Box S01E12',
+                'Blue Box S02E01-12',
+                'Blue Box S02',
+                'Blue Box S02E12 [Batch]',
+                'Blue Box S02E12.5',
+                'Blue Box S02E13',
+                'Blue Box S02E10',
+                'Blue Box EP12',
+                'Blue Box Extra S02E12',
+                'Blue Box S02E12 + 13',
+                'Suzume S01E01',
+                'Echo S01E12',
+              ].indexed
+              .map(
+                (e) => _item(
+                  '${e.$2} VOSTFR',
+                  e.$1.toRadixString(16),
+                  published: ago(1),
+                ),
+              )
+              .join() +
+          _item('Blue Box S02E12 VOSTFR', 'c', published: ago(-1)) +
+          _item('Blue Box S02E12 VOSTFR', 'd') +
+          _item('Blue Box S02E12 VOSTFR', 'e', published: ago(170)),
+    );
+    final result = await client.published(
+      _calendar({
+        card: 12,
+        _card('film', 'Suzume', movie: true): 1,
+        _card('a', 'Echo', year: 2000): 12,
+        _card('b', 'Echo', year: 2026): 12,
+      }, ago(3)),
+      _unknown,
+    );
+    expect(result.items, isEmpty);
+    expect(result.episodeNumbers, isEmpty);
+    expect(result.airedAt, isEmpty);
+  });
+
+  test('sorties : le numéro local vérifié prime sur une réédition plus récente, même avec décalage', () async {
+    final sequel = _card(
+      'anilist:3',
+      'Jujutsu Kaisen: The Culling Game Part 1',
+    );
+    final client = _client(
+      (uri) => uri.queryParameters.containsKey('p')
+          ? ''
+          : _item('Jujutsu Kaisen S03E13 VOSTFR', 'a', published: ago(1)) +
+                _item('Jujutsu Kaisen EP61 VOSTFR', 'b', published: ago(2)) +
+                _item(
+                  'Jujutsu Kaisen S03E14 MULTI (VF, SUBFRENCH)',
+                  'c',
+                  published: ago(3),
+                ),
+    );
+    final result = await client.published(
+      _calendar({sequel: 2}, ago(4)),
+      (id) async => switch (id) {
+        'anilist:3:s1:e2' => (season: 3, episode: 14, absolute: 61),
+        'anilist:3:s1:e1' => (season: 3, episode: 13, absolute: 60),
+        _ => null,
+      },
+    );
+    expect(result.episodeNumbers, {sequel.id: 2});
+    expect(result.airedAt, {sequel.id: ago(3)});
+    for (final aired in [ago(-1), ago(169)]) {
+      expect(
+        (await client.published(_calendar({sequel: 2}, aired), _unknown)).items,
+        isEmpty,
+      );
+    }
+  });
+
+  test(
+    'sorties : panne initiale propagée, reprise et arrêt sur page répétée',
+    () async {
+      var calls = 0;
+      final client = _client((uri) {
+        if (++calls == 1) return null;
+        if (uri.queryParameters.containsKey('p')) {
+          return _row('Blue Box S02E11 VOSTFR', ago(2), 1);
+        }
+        return _item('Blue Box S02E12 VF', 'a', published: ago(1));
+      });
+      final calendar = _calendar({card: 12}, ago(3));
+      await expectLater(
+        client.published(calendar, _unknown),
+        throwsA(isA<DioException>()),
+      );
+      expect((await client.published(calendar, _unknown)).episodeNumbers, {
+        card.id: 11,
+      });
+      expect(calls, 4);
+    },
+  );
+
+  test('sorties : les numéros locaux explicites ne déclenchent pas une requête par série', () async {
+    final shows = {
+      _card('a', 'Fiancé'): 3,
+      card: 12,
+      _card('b', 'Magic Knight Rayearth (2026)', year: 2026): 10,
+    };
+    final client = _client(
+      (uri) => uri.queryParameters.containsKey('p')
+          ? null
+          : _item('Fiance S01E03 SUBFRENCH', 'a', published: ago(1)) +
+                _item('Blue Box S02E12 VOSTFR', 'b', published: ago(2)) +
+                _item(
+                  'Magic Knight Rayearth (2026) S01E10 VOSTFR',
+                  'c',
+                  published: ago(3),
+                ),
+    );
+    final ids = <String>[];
+    final result = await client.published(_calendar(shows, ago(4)), (id) async {
+      ids.add(id);
+      return null;
+    });
+    expect(result.items, shows.keys.toList());
+    expect(ids, isEmpty);
+  });
+
+  test('une partie de saison exige la correspondance, sans confondre ses premiers épisodes avec la partie précédente', () async {
+    final part = _card(
+      'anilist:4',
+      'Mission: Yozakura Family Season 2 Part 2',
+      count: 12,
+    );
+    final client = _client(
+      (uri) => uri.queryParameters.containsKey('p')
+          ? ''
+          : _item(
+              'Mission Yozakura Family S02E10 VOSTFR',
+              'a',
+              published: ago(1),
+            ),
+    );
+    final calendar = _calendar({part: 10}, ago(2));
+    expect((await client.published(calendar, _unknown)).items, isEmpty);
+    expect(await client.available([part], _unknown), isEmpty);
+    final correct = _client(
+      (uri) => uri.queryParameters.containsKey('p')
+          ? ''
+          : _item(
+              'Mission Yozakura Family S02E22 VOSTFR',
+              'a',
+              published: ago(1),
+            ),
+    );
+    Future<BroadcastNumbering?> mapping(String id) async => (
+      season: 2,
+      episode: 12 + int.parse(id.split(':e').last),
+      absolute: null,
+    );
+    expect((await correct.published(calendar, mapping)).episodeNumbers, {
+      part.id: 10,
+    });
+    expect(await correct.available([part], mapping), {part.id});
+  });
+
+  test('un numéro absolu associé à deux épisodes locaux est ambigu', () async {
+    final client = _client(
+      (uri) => uri.queryParameters.containsKey('p')
+          ? ''
+          : _item('Blue Box EP36 VOSTFR', 'a', published: ago(1)),
+    );
+    final result = await client.published(
+      _calendar({card: 12}, ago(3)),
+      (id) async => (season: 2, episode: 11, absolute: 36),
+    );
+    expect(result.items, isEmpty);
+  });
+
+  test('disponibilité groupée tous comptes : alias et saison exacts, film daté, lot, langues et bornes', () async {
+    final requests = <Uri>[];
+    final client = _client((uri) {
+      requests.add(uri);
+      if (uri.queryParameters.containsKey('u')) return '';
+      return [
+        '[Fans] Ao no Hako S02E10 SUBFRENCH',
+        '[Fans] Suzume (2022) 1080p MULTi (VF, VOSTFR)',
+        'Echo S01E01 VOSTA',
+        'Echo S01E02 VF',
+        'Echo S01E03 MULTi',
+        'Echo Extra S01E04 VOSTFR',
+        'Echo S01E32 VOSTFR',
+        'Echo S02E01 VOSTFR',
+        'Echo (2026) VOSTFR',
+        'Nana S01E01-12 VOSTFR',
+      ].indexed.map((e) => _item(e.$2, '${e.$1}')).join();
+    });
+    final result = await client.available([
+      card,
+      _card('first', 'Ao no Hako', count: 25),
+      _card('old', 'Suzume', movie: true, year: 1991),
+      _card('film', 'Suzume', movie: true, year: 2022),
+      _card('echo', 'Echo', count: 12),
+      _card('nana', 'Nana'),
+    ], _unknown);
+    expect(result, {card.id, 'film', 'nana'});
+    expect(requests.length, lessThan(4));
+    expect(requests.every((uri) => uri.queryParameters['u'] == null), isTrue);
+    expect(
+      requests.map((uri) => uri.queryParameters['q']).join(),
+      contains('Ao no Hako'),
+    );
+  });
+
+  test('disponibilité : absolu vérifié, jamais la saison précédente, le film ou un homonyme ambigu', () async {
+    final client = _client(
+      (_) =>
+          _item('Blue Box EP35 VOSTFR', 'a') +
+          _item('Blue Box S01E10 VOSTFR', 'b') +
+          _item('Suzume S01E01 VOSTFR', 'c') +
+          _item('Twin VOSTFR', 'd'),
+    );
+    final cards = [
+      card,
+      _card('film', 'Suzume', movie: true),
+      _card('a', 'Twin', movie: true, year: 2000),
+      _card('b', 'Twin', movie: true, year: 2020),
+    ];
+    expect(await client.available(cards, _unknown), isEmpty);
+    expect(
+      await client.available(
+        cards,
+        (id) async => switch (id) {
+          'anilist:1:s1:e1' => (season: 2, episode: 1, absolute: 26),
+          'anilist:1:s1:e10' => (season: 2, episode: 10, absolute: 35),
+          _ => null,
+        },
+      ),
+      {card.id},
+    );
+  });
+
+  test('disponibilité : une panne globale reste relançable et les recherches restent groupées', () async {
+    var calls = 0;
+    var offline = true;
+    final client = _client((_) {
+      calls++;
+      return offline ? null : _item('Case Closed EP1223 SUBFRENCH', 'a');
+    });
+    final cards = [
+      conan,
+      for (var i = 0; i < 29; i++) _card('id$i', 'Autre série $i'),
+    ];
+    await expectLater(
+      client.available(cards, _unknown),
+      throwsA(isA<DioException>()),
+    );
+    offline = false;
+    expect(await client.available(cards, _unknown), {conan.id});
+    expect(calls, lessThanOrEqualTo(12));
+  });
+
+  test('disponibilité : un lot de 50 cartes multilingues recherche chaque œuvre avant de compléter les alias', () async {
+    final cards = [
+      for (var i = 0; i < 50; i++)
+        AnimeCard(
+          id: '$i',
+          canonicalTitle: 'Romaji title $i',
+          titleEnglish: 'English title $i',
+          titleNative: '日本語$i',
+          kind: 'tv',
+          status: 'releasing',
+        ),
+    ];
+    final queries = <String>[];
+    final client = _client((uri) {
+      queries.add(uri.queryParameters['q']!);
+      return '';
+    });
+    await client.available(cards, _unknown);
+    expect(queries.length, lessThanOrEqualTo(12));
+    for (final card in cards) {
+      expect(queries.join(), contains('title ${card.id}"'));
+    }
+  });
+
+  test('JJK : requête ciblée sur les films et titre finissant par zéro distinct de la série', () async {
+    final series = _card('113415', 'Jujutsu Kaisen');
+    final zero = _card('131573', 'Jujutsu Kaisen 0', movie: true, year: 2021);
+    final hidden = _card(
+      '192809',
+      'Jujutsu Kaisen: Kaigyoku・Gyokusetsu',
+      movie: true,
+      year: 2025,
+    );
+    final client = _client((uri) {
+      final q = uri.queryParameters['q']!;
+      if (q.contains('"Jujutsu Kaisen"')) {
+        return _item('Jujutsu Kaisen S02 VOSTFR', 'a');
+      }
+      return _item(
+            'Jujutsu Kaisen 0 - VOSTFR v2 [BD 1080p Opus] (Darki)',
+            'b',
+          ) +
+          _item(
+            'JUJUTSU KAISEN Hidden Inventory Premature Death The Movie (2025) SUBFRENCH 1080p CR WEB-DL -Tsundere-Raws (VOSTFR, Multi Subs, Jujutsu Kaisen Kaigyoku Gyokusetsu)',
+            'c',
+          );
+    });
+    expect(await client.available([series, zero, hidden], _unknown), {
+      zero.id,
+      hidden.id,
+    });
+    final dated = _client(
+      (_) => _item(
+        '[Community] Jujutsu Kaisen 0 (2021) - Film [Multi (VOSTFR/FRENCH) BDrip 1080p x265]',
+        'b',
+      ),
+    );
+    expect(await dated.available([series, zero, hidden], _unknown), {zero.id});
+  });
+
+  test('disponibilité : ne pas résoudre les autres saisons si la première est certaine', () async {
+    final first = _card('anilist:113415', 'Jujutsu Kaisen', count: 24);
+    final client = _client(
+      (_) =>
+          _item('Jujutsu Kaisen S02E03 VOSTFR', 'a') +
+          _item('Jujutsu Kaisen S01E03 VOSTFR', 'b'),
+    );
+    final ids = <String>[];
+    expect(
+      await client.available([first], (id) async {
+        ids.add(id);
+        return null;
+      }),
+      {first.id},
+    );
+    expect(ids, isEmpty);
+  });
+
   test('découverte : alias imbriqués et inversion de lettres, sans résultats parasites', () async {
     final client = _client((uri) {
       final query = uri.queryParameters['q']!.toLowerCase();

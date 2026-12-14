@@ -1,0 +1,290 @@
+part of 'nyaa.dart';
+
+typedef _Numbering = Future<BroadcastNumbering?> Function(String);
+final _splitSeason = _pattern(
+  r'\b(?:part|cour)\s*[2-9]\d*\b|\b[2-9]\d*(?:nd|rd|th) cour\b',
+);
+
+/// Les racines de titres de suites servent à chercher, jamais à elles seules
+/// à confirmer une saison. Les alias sont comparés en entier, sans fuzzy match.
+class _Work {
+  _Work(this.card) {
+    for (final name in [
+      card.titleEnglish,
+      card.canonicalTitle,
+      card.titleRomaji,
+      card.titleFr,
+      card.titleNative,
+    ].nonNulls) {
+      final hint = movie ? null : _season.firstMatch(name);
+      final title = name.substring(0, hint?.start ?? name.length).trim();
+      if (_key(title).isEmpty) continue;
+      if (_splitSeason.hasMatch(name)) split = true;
+      if (hint != null) seasons.add(int.parse(hint[1] ?? hint[2]!));
+      titles[_key(title)] = title;
+      if (!movie) {
+        final root = title.split(RegExp(r'[:：]|\s[-–—]\s')).first.trim();
+        if (root.length >= 4 && root != title) roots[_key(root)] = root;
+      }
+    }
+  }
+
+  final AnimeCard card;
+  final titles = <String, String>{};
+  final roots = <String, String>{};
+  final seasons = <int>{};
+  bool split = false;
+  bool get movie => card.isMovie || card.mediaType == 'movie';
+  int get season => seasons.firstOrNull ?? 1;
+
+  bool candidate(_Release release) {
+    if (seasons.length > 1 || season < 1) return false;
+    if (release.year != null &&
+        card.seasonYear != null &&
+        release.year != card.seasonYear) {
+      return false;
+    }
+    if (movie) {
+      return release.matches(
+        titles.keys.toSet(),
+        1,
+        1,
+        null,
+        true,
+        card.seasonYear,
+      );
+    }
+    if (release.season == 0 ||
+        release.first == 0 ||
+        (release.season == null && release.first == null)) {
+      return false;
+    }
+    if (seasons.isNotEmpty &&
+        release.season != null &&
+        release.season != season) {
+      return false;
+    }
+    return release.aliases.any(titles.containsKey) ||
+        (release.season != 1 && release.aliases.any(roots.containsKey));
+  }
+
+  // Les numéros locaux d'un titre et d'une saison explicites sont directement
+  // utilisables. Réserver ani.zip aux suites, parties et numéros décalés.
+  bool needsMapping(_Release release) {
+    if (split || !release.aliases.any(titles.containsKey)) return true;
+    if (release.season == null) return season != 1;
+    return release.season != season;
+  }
+
+  bool matches(_Release release, BroadcastNumbering mapped) {
+    final target = mapped.season;
+    if (seasons.isNotEmpty && target != season) return false;
+    final episode = mapped.episode;
+    final absolute = mapped.absolute ?? (target == 1 ? episode : null);
+    return release.matches(
+      {...titles.keys, if (target > 1) ...roots.keys},
+      target,
+      episode,
+      absolute,
+      false,
+      card.seasonYear,
+    );
+  }
+
+  Future<BroadcastNumbering?> lookup(_Numbering numbering, int local) async {
+    try {
+      return await numbering('${card.id}:s1:e$local');
+    } on Exception {
+      return null;
+    }
+  }
+}
+
+Future<HomeSection> _published(
+  HomeSection calendar,
+  Iterable<_Release> feed,
+  _Numbering numbering,
+  Pool pool,
+  DateTime since,
+  DateTime now,
+) async {
+  final singles = feed
+      .where(
+        (r) =>
+            r.hasFrenchSubs &&
+            !r.batch &&
+            r.first != null &&
+            !_pack.hasMatch(r.raw),
+      )
+      .toList();
+  final matches = <_Release, Set<(String, int)>>{};
+  final cards = {for (final card in calendar.items) card.id: card};
+  await Future.wait(
+    cards.values.map(
+      (card) => pool.withResource(() async {
+        final work = _Work(card);
+        final latest = calendar.episodeNumbers[card.id];
+        final aired = calendar.airedAt[card.id];
+        if (work.movie ||
+            latest == null ||
+            latest < 1 ||
+            (card.episodeCount != null && latest > card.episodeCount!) ||
+            aired == null ||
+            aired.isBefore(since) ||
+            aired.isAfter(now)) {
+          return;
+        }
+        final deferred = <_Release>[];
+        for (final release in singles.where(work.candidate)) {
+          final n = release.first!;
+          if (work.needsMapping(release) ||
+              (release.season == null && n > latest)) {
+            if (n >= latest - 1) deferred.add(release);
+          } else if (n == latest || n == latest - 1) {
+            (matches[release] ??= {}).add((card.id, n));
+          }
+        }
+        if (deferred.isEmpty) return;
+        // Le calendrier ne donne que le dernier numéro diffusé. Tolérer un
+        // décalage d'un épisode, pas une ancienne réédition de la même série.
+        for (var n = latest; n > 0 && n >= latest - 1; n--) {
+          final mapped = await work.lookup(numbering, n);
+          if (mapped == null) continue;
+          for (final release in deferred) {
+            if (work.matches(release, mapped)) {
+              (matches[release] ??= {}).add((card.id, n));
+            }
+          }
+        }
+      }),
+    ),
+  );
+  final numbers = <String, int>{};
+  final dates = <String, DateTime>{};
+  for (final entry in matches.entries) {
+    if (entry.value.length != 1) continue;
+    final (id, n) = entry.value.single;
+    final date = entry.key.publishedAt!;
+    final previous = numbers[id] ?? 0;
+    if (n > previous || (n == previous && date.isBefore(dates[id]!))) {
+      numbers[id] = n;
+      dates[id] = date;
+    }
+  }
+  final ids = numbers.keys.toList()
+    ..sort((a, b) => dates[b]!.compareTo(dates[a]!));
+  return HomeSection(
+    key: calendar.key,
+    title: calendar.title,
+    items: [for (final id in ids) cards[id]!],
+    episodeNumbers: numbers,
+    airedAt: dates,
+  );
+}
+
+/// Un OU de titres, puis un filtre de langue commun. Nyaa tronque les RSS à
+/// 75 lignes : limiter la taille de chaque lot et le nombre de recherches.
+Iterable<String> _queries(Iterable<_Work> works) sync* {
+  // Les séries longues saturent les 75 résultats et masquent leurs films.
+  // Donner la priorité au premier titre de chaque œuvre avant les alias.
+  final groups = [
+    for (final movie in [true, false])
+      _batches(works.where((w) => w.movie == movie)).take(12).toList(),
+  ];
+  var sent = 0;
+  for (var i = 0; i < 12; i++) {
+    for (final group in groups) {
+      if (group.length <= i) continue;
+      yield group[i];
+      if (++sent == 12) return;
+    }
+  }
+}
+
+Iterable<String> _batches(Iterable<_Work> works) sync* {
+  final names = [
+    for (final work in works) {...work.titles, ...work.roots}.entries.toList(),
+  ];
+  final seen = <String>{};
+  final terms = <String>[];
+  for (var i = 0; names.any((list) => list.length > i); i++) {
+    for (final list in names) {
+      if (list.length <= i) continue;
+      final entry = list[i];
+      if (!seen.add(entry.key)) continue;
+      final term = entry.value.replaceAll(RegExp(r'["|\s]+'), ' ').trim();
+      if (term.isEmpty || term.length > 150) continue;
+      if (terms.length >= 8 || terms.join('|').length + term.length > 450) {
+        yield '${terms.join('|')} vostfr|subfrench';
+        terms.clear();
+      }
+      terms.add('"$term"');
+    }
+  }
+  if (terms.isNotEmpty) yield '${terms.join('|')} vostfr|subfrench';
+}
+
+Future<Set<String>> _available(
+  Iterable<_Work> works,
+  Iterable<_Release> releases,
+  _Numbering numbering,
+  Pool pool,
+) async {
+  final matches = <_Release, Set<String>>{};
+  final deferred = <_Work, List<_Release>>{};
+  for (final work in works) {
+    final count = work.card.episodeCount;
+    for (final release in releases.where(work.candidate)) {
+      final first = release.first ?? 1;
+      if (!work.movie &&
+          (work.needsMapping(release) || (count != null && first > count))) {
+        (deferred[work] ??= []).add(release);
+      } else {
+        (matches[release] ??= {}).add(work.card.id);
+      }
+    }
+  }
+  Set<String> confirmed() => {
+    for (final ids in matches.values)
+      if (ids.length == 1) ids.single,
+  };
+  final direct = confirmed();
+  await Future.wait(
+    deferred.keys
+        .where((w) => !direct.contains(w.card.id))
+        .map(
+          (work) => pool.withResource(() async {
+            final card = work.card;
+            final start = await work.lookup(numbering, 1);
+            if (start == null) return;
+            final lookups = <int, BroadcastNumbering?>{1: start};
+            // Une valeur absolue n'est pas un numéro local. Retrouver un
+            // candidat via le début de la fiche, puis vérifier l'épisode même.
+            for (final release in deferred[work]!) {
+              final first = release.first ?? 1;
+              final base = release.season == null
+                  ? start.absolute
+                  : start.episode;
+              if (base == null ||
+                  (release.season != null && release.season != start.season)) {
+                continue;
+              }
+              final local = first > base ? first - base + 1 : 1;
+              if (card.episodeCount != null && local > card.episodeCount!) {
+                continue;
+              }
+              if (!lookups.containsKey(local)) {
+                if (lookups.length >= 4) continue;
+                lookups[local] = await work.lookup(numbering, local);
+              }
+              final mapped = lookups[local];
+              if (mapped == null || !work.matches(release, mapped)) {
+                continue;
+              }
+              (matches[release] ??= {}).add(card.id);
+            }
+          }),
+        ),
+  );
+  return confirmed();
+}

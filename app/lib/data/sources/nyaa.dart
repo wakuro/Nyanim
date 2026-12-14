@@ -1,12 +1,18 @@
+import 'dart:io' show HttpDate, HttpException;
+
 import 'package:dio/dio.dart';
+import 'package:html/parser.dart' as html;
+import 'package:pool/pool.dart';
 import 'package:xml/xml.dart';
 
 import '../../domain/entities/anime.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/user.dart';
+import '../../domain/repositories/catalog_repository.dart';
 import '../../domain/title_search.dart';
 import '../../domain/version_policy.dart';
 
+part 'nyaa_availability.dart';
 part 'nyaa_release.dart';
 
 /// Le Dio est celui de la source publique, sans session Nyanim.
@@ -14,22 +20,24 @@ class NyaaClient {
   NyaaClient(Dio dio) : _dio = dio;
 
   final Dio _dio;
+  final _searches = Pool(3);
+  final _numberings = Pool(4);
 
   // Flux bruts uniquement : les préférences et la correspondance avec
   // l'épisode sont réévaluées à chaque ouverture, y compris après préchargement.
-  final _pending = <(String?, String?), Future<List<_Release>>>{};
+  final _pending = <(String?, String?, int?), Future<List<_Release>>>{};
   final _recent =
-      <(String?, String?), ({DateTime until, List<_Release> items})>{};
+      <(String?, String?, int?), ({DateTime until, List<_Release> items})>{};
 
-  Future<List<_Release>> _rss({String? uploader, String? query}) {
-    final key = (uploader, query);
+  Future<List<_Release>> _feed({String? uploader, String? query, int? page}) {
+    final key = (uploader, query, page);
     final cached = _recent[key];
     if (cached != null && cached.until.isAfter(DateTime.now())) {
       return Future.value(cached.items);
     }
     return _pending.putIfAbsent(key, () async {
       try {
-        final items = await _fetch(uploader, query);
+        final items = await _fetch(uploader, query, page);
         if (items.isNotEmpty) {
           _recent.remove(key);
           _recent[key] = (
@@ -45,14 +53,19 @@ class NyaaClient {
     });
   }
 
-  Future<List<_Release>> _fetch(String? uploader, String? query) async {
+  Future<List<_Release>> _fetch(
+    String? uploader,
+    String? query,
+    int? page,
+  ) async {
     final response = await _dio.get<String>(
       'https://nyaa.si/',
       queryParameters: {
-        'page': 'rss',
+        if (page == null) 'page': 'rss',
         'c': '1_0',
         if (uploader != null && uploader.isNotEmpty) 'u': uploader,
         if (query != null) 'q': query,
+        if (page != null) 'p': page,
       },
       options: Options(
         responseType: ResponseType.plain,
@@ -60,7 +73,11 @@ class NyaaClient {
       ),
     );
     final xml = response.data ?? '';
-    if (xml.length > 8 * 1024 * 1024 || xml.contains('<!DOCTYPE')) {
+    if (xml.length > 8 * 1024 * 1024) {
+      throw const FormatException('Réponse Nyaa trop longue');
+    }
+    if (page != null) return _htmlReleases(xml);
+    if (xml.contains('<!DOCTYPE')) {
       throw const FormatException('Flux Nyaa invalide');
     }
     final channel = XmlDocument.parse(xml).rootElement.getElement('channel');
@@ -71,10 +88,76 @@ class NyaaClient {
     ];
   }
 
+  Future<HomeSection> published(
+    HomeSection calendar,
+    Future<BroadcastNumbering?> Function(String) numbering,
+  ) async {
+    final releases = await _feed(uploader: preferredGroup);
+    final now = DateTime.now().toUtc();
+    final since = now.subtract(const Duration(days: 7));
+    final recent = <(String, DateTime), _Release>{};
+    var page = releases;
+    // Le paramètre p du RSS peut renvoyer indéfiniment le premier lot.
+    for (var i = 1; i <= 6; i++) {
+      final before = recent.length;
+      var old = false;
+      for (final release in page) {
+        final at = release.publishedAt;
+        if (at == null || at.isAfter(now)) continue;
+        if (at.isBefore(since)) {
+          old = true;
+          continue;
+        }
+        recent[(release.raw, at)] = release;
+      }
+      if (old || recent.length == before || i == 6) break;
+      try {
+        page = await _feed(uploader: preferredGroup, page: i + 1);
+      } on Exception {
+        // Une page complémentaire en panne ne retire pas les preuves du RSS.
+        break;
+      }
+    }
+    return _published(
+      calendar,
+      recent.values,
+      numbering,
+      _numberings,
+      since,
+      now,
+    );
+  }
+
+  Future<Set<String>> available(
+    List<AnimeCard> cards,
+    Future<BroadcastNumbering?> Function(String) numbering,
+  ) async {
+    final works = {for (final card in cards) card.id: _Work(card)}.values;
+    final releases = <String, _Release>{};
+    Exception? failure;
+    var succeeded = false;
+    await Future.wait(
+      _queries(works).map(
+        (query) => _searches.withResource(() async {
+          try {
+            for (final release in await _feed(query: query)) {
+              if (release.hasFrenchSubs) releases[release.hash] = release;
+            }
+            succeeded = true;
+          } on Exception catch (error) {
+            failure = error;
+          }
+        }),
+      ),
+    );
+    if (!succeeded && failure != null) throw failure!;
+    return _available(works, releases.values, numbering, _numberings);
+  }
+
   Future<List<String>> latest() async {
     final titles = <String, String>{};
     final seen = <String>{};
-    for (final release in await _rss(uploader: preferredGroup)) {
+    for (final release in await _feed(uploader: preferredGroup)) {
       if (release.language == 'unknown') continue;
       if (!seen.add(release.hash)) continue;
       titles.putIfAbsent(_key(release.title), () => release.title);
@@ -93,7 +176,7 @@ class NyaaClient {
     final terms = words.length > 1 ? words.take(4).join('|') : words.first;
     for (final group in [preferredGroup, null]) {
       try {
-        for (final release in await _rss(uploader: group, query: terms)) {
+        for (final release in await _feed(uploader: group, query: terms)) {
           if (!release.aliases.contains(term) &&
               !search.closeTitle(release.title)) {
             continue;
@@ -182,11 +265,11 @@ class NyaaClient {
       }
 
       final feeds = [
-        _rss(
+        _feed(
           uploader: preferredGroup,
           query: query({...markers, '$season ', '${season}E01-'}),
         ),
-        _rss(
+        _feed(
           query: query({
             ...markers,
             number,
@@ -238,7 +321,7 @@ class NyaaClient {
           final words = TitleSearch.words(short.first);
           if (words.isNotEmpty) {
             await collect(
-              _rss(uploader: preferredGroup, query: words.take(5).join(' ')),
+              _feed(uploader: preferredGroup, query: words.take(5).join(' ')),
             );
           }
         }

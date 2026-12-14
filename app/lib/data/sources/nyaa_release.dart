@@ -1,11 +1,12 @@
 part of 'nyaa.dart';
 
-final _separators = RegExp(r'[^\p{L}\p{N}]', unicode: true);
-String _key(String s) => s.toLowerCase().replaceAll(_separators, '');
+final _titles = TitleIndex();
+String _key(String s) => _titles.normalize(s).replaceAll(' ', '');
 
 RegExp _pattern(String pattern) => RegExp(pattern, caseSensitive: false);
 
 final _hash = RegExp(r'^[a-f0-9]{40}$');
+final _pack = _pattern(r'\b(?:batch|complete|pack|integrale|intégrale)\b');
 final _prefix = RegExp(r'^\[([^\]]+)\]\s*((?:\[[^\]]+\]\s*)*)');
 final _suffix = _pattern(r'-([a-z][\w-]{1,40})\s*(?=\(|\.(?:mkv|mp4)$|$)');
 final _discImage = _pattern(r'\b(?:bdmv|dvdiso|dvd9|bdiso)\b|\.iso\b');
@@ -46,6 +47,7 @@ class _Release {
     required this.size,
     required this.tags,
     required this.aliases,
+    required this.publishedAt,
   });
 
   final String raw, title, hash, tags;
@@ -54,17 +56,36 @@ class _Release {
   final int? season, first, last, year;
   final int seeders, leechers, size;
   final Set<String> aliases;
+  final DateTime? publishedAt;
   bool get batch => last != null || (season != null && first == null);
+  bool get hasFrenchSubs => language == 'vostfr' || language == 'multi';
 
   static _Release? parse(XmlElement item, String? uploader) {
     String field(String key) =>
         item.getElement(key, namespaceUri: '*')?.innerText.trim() ?? '';
     final hash = field('infoHash').toLowerCase();
-    final raw = field('title');
-    if (!_hash.hasMatch(hash) ||
-        raw.isEmpty ||
-        raw.length > 1024 ||
-        _discImage.hasMatch(raw)) {
+    if (!_hash.hasMatch(hash)) return null;
+    return fromTitle(
+      field('title'),
+      uploader: uploader,
+      publishedAt: _rssDate(field('pubDate')),
+      hash: hash,
+      seeders: int.tryParse(field('seeders')) ?? 0,
+      leechers: int.tryParse(field('leechers')) ?? 0,
+      size: _bytes(field('size')),
+    );
+  }
+
+  static _Release? fromTitle(
+    String raw, {
+    required String? uploader,
+    required DateTime? publishedAt,
+    String hash = '',
+    int seeders = 0,
+    int leechers = 0,
+    int size = 0,
+  }) {
+    if (raw.isEmpty || raw.length > 1024 || _discImage.hasMatch(raw)) {
       return null;
     }
     final prefix = _prefix.firstMatch(raw);
@@ -75,10 +96,9 @@ class _Release {
         .replaceAll(RegExp(r'(?<!\d)\.|\.(?!\d)'), ' ');
     // Couper les tags avant de lire les chiffres : ni résolution, ni codec,
     // ni saison citée dans un synonyme ne désignent l'épisode.
-    final head = body.substring(
-      0,
-      _technical.firstMatch(body)?.start ?? body.length,
-    );
+    final head = body
+        .substring(0, _technical.firstMatch(body)?.start ?? body.length)
+        .replaceFirst(_pattern(r'\s+-\s+film\s*\[?\s*$'), '');
     final marker = _season.firstMatch(head);
     final season = int.tryParse(marker?[1] ?? marker?[2] ?? '');
     final tail = marker == null ? head : ' ${head.substring(marker.end)}';
@@ -87,6 +107,9 @@ class _Release {
         .where(
           (m) => !_year.hasMatch(m[1]!) || m[0]!.toLowerCase().contains('e'),
         )
+        // « Jujutsu Kaisen 0 » est un titre ; EP0 et S01E00 restent
+        // des numéros explicites et ne doivent pas devenir des films.
+        .where((m) => marker != null || m[0]!.trim() != '0')
         .lastOrNull;
     final first = int.tryParse(number?[1] ?? '');
     final last = int.tryParse(number?[3] ?? '');
@@ -119,7 +142,11 @@ class _Release {
     if (_key(title).isEmpty) return null;
     final tags = '${prefix?[2] ?? ''} ${body.substring(head.length)}'
         .toLowerCase();
-    final aliases = {_key(title), if (alias != null) _key(alias[1]!)};
+    final aliases = {
+      _key(title),
+      if (year != null) _key('$title $year'),
+      if (alias != null) _key(alias[1]!),
+    };
     // Le dernier bloc Tsundere-Raws contient aussi les titres romaji.
     final synonyms = RegExp(r'\(([^()]*)\)\s*$')
         .firstMatch(tags.replaceAll(_pattern(r'\(tv\)'), ''))?[1];
@@ -144,9 +171,10 @@ class _Release {
       year: year,
       tags: tags,
       aliases: aliases,
-      seeders: int.tryParse(field('seeders')) ?? 0,
-      leechers: int.tryParse(field('leechers')) ?? 0,
-      size: _bytes(field('size')),
+      publishedAt: publishedAt,
+      seeders: seeders,
+      leechers: leechers,
+      size: size,
     );
   }
 
@@ -229,6 +257,43 @@ class _Release {
       },
     );
   }
+}
+
+DateTime? _rssDate(String value) {
+  if (value.isEmpty) return null;
+  // Nyaa emploie la zone RFC 822 « -0000 » à la place de GMT.
+  try {
+    return HttpDate.parse(value.replaceFirst(RegExp(r'[+-]0000$'), 'GMT'));
+  } on HttpException {
+    return DateTime.tryParse(value)?.toUtc();
+  }
+}
+
+List<_Release> _htmlReleases(String page) {
+  final releases = <_Release>[];
+  for (final row in html.parse(page).querySelectorAll('tr')) {
+    final link = row.querySelector('a[href^="/view/"]:not([href*="#"])');
+    final stamp = row
+        .querySelector('[data-timestamp]')
+        ?.attributes['data-timestamp'];
+    final seconds = int.tryParse(stamp ?? '');
+    if (link == null ||
+        seconds == null ||
+        seconds <= 0 ||
+        seconds > 9999999999) {
+      continue;
+    }
+    final release = _Release.fromTitle(
+      (link.attributes['title'] ?? link.text).trim(),
+      uploader: preferredGroup,
+      publishedAt: DateTime.fromMillisecondsSinceEpoch(
+        seconds * 1000,
+        isUtc: true,
+      ),
+    );
+    if (release != null) releases.add(release);
+  }
+  return releases;
 }
 
 String _language(String tags) {
