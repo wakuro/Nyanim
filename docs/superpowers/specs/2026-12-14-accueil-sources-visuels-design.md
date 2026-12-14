@@ -28,9 +28,11 @@ originaux pour les grands formats, des aperçus temporaires et un décodage adap
 
 Pour le carrousel et les fiches, privilégier les logos français identifiés comme
 tels par une source liée à l'œuvre. Contrôler aussi le fichier décodé : dimensions,
-proportions, transparence réelle et contenu visible. Écarter les images opaques,
-vides, les affiches, les fonds et les doublons des autres visuels. Une extension
-PNG ou la seule étiquette « Clearlogo » ne suffit pas. En cas de doute ou d'échec,
+proportions, transparence réelle et contenu visible. Classer par fiabilité de la
+source, langue, netteté et qualité. L'opacité, une faible résolution, les formes
+verticales ou carrées ne suffisent jamais à éliminer un vrai logo. Écarter les
+images vides ou corrompues, les œuvres incompatibles et les doublons d'affiches,
+fonds ou captures identifiées. En cas de doute ou d'échec,
 afficher le titre français en texte. Réexaminer les anciens logos automatiques
 avant affichage et permettre leur remplacement. Respecter les corrections manuelles.
 
