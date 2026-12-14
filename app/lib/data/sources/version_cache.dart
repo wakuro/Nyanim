@@ -83,6 +83,7 @@ extension VersionCache on LocalCatalog {
     }
     if (confirm) return true;
     final db = store.db;
+    if (db.isClosing) return false;
     final proof =
         await (db.select(db.vostfrProofs)..where(
               (p) =>
@@ -149,6 +150,7 @@ extension VersionCache on LocalCatalog {
     final pending = _resolving[key];
     if (pending != null) return pending;
     final db = store.db;
+    if (db.isClosing) return null;
     final row =
         await (db.select(db.cachedVersions)..where(
               (t) =>
@@ -162,9 +164,11 @@ extension VersionCache on LocalCatalog {
         !await _needsVostfr(row!, saved, confirm: confirmVostfr)) {
       return saved;
     }
+    if (db.isClosing) return null;
     return _resolving.putIfAbsent(key, () async {
       try {
         final batch = saved == null ? await load() : await _optional(load);
+        if (db.isClosing) return null;
         if (batch != null) {
           await _optional(() => _rememberSources(plugin, id, ep, batch));
         }
@@ -205,11 +209,13 @@ extension VersionCache on LocalCatalog {
   }
 
   Future<int?> warmEpisode(Anime anime, Episode episode) async {
+    if (store.db.isClosing) return null;
     if (episode.airDate?.isAfter(DateTime.now()) == true) return null;
     final prefs =
         (await settings.getPreferences()).valueOrNull ?? const Preferences();
     if (prefs.dataSaver) return null;
     final result = await _resolve(anime, episode, prefs);
+    if (store.db.isClosing) return null;
     final sources = result.valueOrNull;
     if (sources == null) {
       if (result.errorOrNull?.code == _mobile.code) return null;

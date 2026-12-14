@@ -290,6 +290,13 @@ class AppDatabase extends _$AppDatabase {
 
   final String? profileKey;
 
+  // Les recherches réseau du profil peuvent survivre à sa fermeture.
+  Future<void>? _closing;
+  bool get isClosing => _closing != null;
+
+  @override
+  Future<void> close() => _closing ??= super.close();
+
   @override
   int get schemaVersion => 13;
 

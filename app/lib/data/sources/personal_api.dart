@@ -42,6 +42,7 @@ class PersonalApi {
   }
 
   Future<String?> alias(String id) async {
+    if (db.isClosing) return null;
     final match =
         await (db.select(db.sourceAliases)..where(
               (t) => t.instance.equals(plugin.id) & t.portable.equals(id),
@@ -51,7 +52,7 @@ class PersonalApi {
   }
 
   Future<void> _remember() async {
-    if (_aliases.isEmpty) return;
+    if (_aliases.isEmpty || db.isClosing) return;
     await db.transaction(() async {
       final current = await (db.select(
         db.sourcePlugins,

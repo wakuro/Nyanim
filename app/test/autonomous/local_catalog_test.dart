@@ -13,6 +13,7 @@ import 'package:anima/domain/entities/user.dart';
 import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
 import 'package:anima/features/home/home_controller.dart';
+import 'package:anima/features/player/player_controller.dart';
 import 'package:anima/main.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:dio/dio.dart';
@@ -197,6 +198,114 @@ void main() {
       1,
     );
     verify(() => metadata.reference(episode.id)).called(1);
+  });
+  test(
+    'fermer le profil pendant la résolution abandonne les résultats tardifs',
+    () async {
+      final catalog = desktop();
+      final pending = Completer<EpisodeSources>();
+      final called = Completer<void>();
+      when(() => metadata.numbering(any())).thenAnswer((_) async => null);
+      when(() => nyaa.sources(any(), any(), any(), numbering: null))
+          .thenAnswer((_) {
+            called.complete();
+            return pending.future;
+          });
+      final loading = catalog.warmEpisode(anime, episode);
+      await called.future;
+      await db.close();
+      pending.complete(versions('vostfr'));
+      expect(await loading, isNull);
+    },
+  );
+  test(
+    'une lecture en cache sans abonnement ne lance pas de complément orphelin',
+    () async {
+      final catalog = desktop();
+      await catalog.cache.upsertAnime(anime);
+      when(() => metadata.numbering(any())).thenAnswer((_) async => null);
+      when(() => nyaa.sources(any(), any(), any(), numbering: null))
+          .thenAnswer((_) async => versions('vostfr'));
+      await catalog.warmEpisode(anime, episode);
+      await catalog.store.save(SourcePlugin.api('https://perso.example'));
+      when(() => metadata.reference(episode.id)).thenAnswer((_) async => null);
+      final result = await catalog.getEpisodeSources(episode.id);
+      expect(result.valueOrNull?.totalSources, 1);
+      await pumpEventQueue();
+      verifyNever(() => metadata.reference(episode.id));
+    },
+  );
+  test('le lecteur reçoit la VF tardive après la VOSTFR en cache', () async {
+    final catalog = desktop();
+    await catalog.cache.upsertAnime(anime);
+    when(() => metadata.numbering(any())).thenAnswer((_) async => null);
+    when(() => nyaa.sources(any(), any(), any(), numbering: null))
+        .thenAnswer((_) async => versions('vostfr'));
+    await catalog.warmEpisode(anime, episode);
+    final api = SourcePlugin.api('https://perso.example');
+    await catalog.store.save(api);
+    const raw = 'acade1ff-be51-4037-9f52-de3b4ea292bf';
+    when(() => metadata.reference(episode.id))
+        .thenAnswer((_) async => (tmdb: 77, type: 'tv', season: 1, episode: 1));
+    await db
+        .into(db.sourceAliases)
+        .insert(
+          SourceAliasesCompanion.insert(
+            instance: api.id,
+            portable: 'tmdb:tv:77:s1:e1',
+            sourceId: 'api:${api.id}:$raw',
+          ),
+        );
+    final gate = Completer<void>();
+    final client = await catalog.accounts.client(api);
+    client.dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) async {
+          await gate.future;
+          handler.resolve(
+            Response(
+              requestOptions: request,
+              statusCode: 200,
+              data: {
+                'episode_id': raw,
+                'default_source': {
+                  'id': raw,
+                  'info_hash': 'b' * 40,
+                  'magnet_uri': '',
+                  'resolution': '1080p',
+                  'video_codec': 'avc',
+                  'audio_codec': 'aac',
+                  'language_kind': 'vf',
+                  'source_platform': 'web',
+                  'size_bytes': 15000,
+                  'seeders': 4,
+                  'leechers': 1,
+                },
+              },
+            ),
+          );
+        },
+      ),
+    );
+    final player = ProviderContainer(
+      overrides: [catalogRepositoryProvider.overrideWithValue(catalog)],
+    );
+    addTearDown(player.dispose);
+    final provider = episodeSourcesProvider(episode.id);
+    final updated = Completer<EpisodeSources>();
+    player.listen(provider, (_, next) {
+      if (next.valueOrNull?.totalSources == 2 && !updated.isCompleted) {
+        updated.complete(next.requireValue);
+      }
+    });
+    final first = await player
+        .read(provider.future)
+        .timeout(const Duration(seconds: 2));
+    expect(first.totalSources, 1);
+    gate.complete();
+    final all = await updated.future.timeout(const Duration(seconds: 2));
+    expect(all.defaultSource?.id, first.defaultSource?.id);
+    expect(all.ranked.map((s) => s.languageKind), ['vostfr', 'vf']);
   });
   test('annuler un vu prime sur l’ancien statut terminé', () async {
     final catalog = desktop();

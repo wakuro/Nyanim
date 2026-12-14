@@ -54,7 +54,7 @@ extension CatalogAvailability on LocalCatalog {
   };
 
   Future<void> _record(Iterable<VostfrProof> proofs) async {
-    if (proofs.isEmpty) return;
+    if (proofs.isEmpty || store.db.isClosing) return;
     final db = store.db;
     await db.batch(
       (b) => b.insertAllOnConflictUpdate(db.vostfrProofs, [

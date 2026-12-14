@@ -542,7 +542,9 @@ class LocalCatalog
         if (best != null &&
             (saved.length == active.length ||
                 (dub ? best.audioLangs.contains('fr') : hasVostfr(best)))) {
-          if (saved.length < active.length) {
+          if (onUpdated != null &&
+              saved.length < active.length &&
+              !db.isClosing) {
             final loading = _resolve(
               anime,
               episode,
@@ -552,8 +554,8 @@ class LocalCatalog
             unawaited(
               _optional(() => loading).then((result) {
                 final all = result?.valueOrNull;
-                if (all != null && all.defaultSource != null) {
-                  onUpdated?.call(all);
+                if (!db.isClosing && all != null && all.defaultSource != null) {
+                  onUpdated(all);
                 }
               }),
             );
@@ -571,6 +573,7 @@ class LocalCatalog
     Preferences preferences, {
     List<SourcePlugin>? plugins,
   }) async {
+    if (store.db.isClosing) return const Result.err(_unavailable);
     final id = anime.id;
     final episodeId = episode.id;
     final active =
@@ -614,12 +617,12 @@ class LocalCatalog
                   : episodeId;
               if (!target.startsWith(api.prefix)) {
                 final key = await (reference ??= identify());
-                if (key == null) return null;
+                if (key == null || store.db.isClosing) return null;
                 final match = await api.matchEpisode(
                   anime.titleRomaji ?? anime.canonicalTitle,
                   key,
                 );
-                if (match == null) return null;
+                if (match == null || store.db.isClosing) return null;
                 target = match;
               }
               return api.sources(target, null);
@@ -647,6 +650,7 @@ class LocalCatalog
     Iterable<(String, EpisodeSources)> results,
     AppFailure? failure,
   ) async {
+    if (store.db.isClosing) return const Result.err(_unavailable);
     final episodeId = episode.id;
     final enabled = {
       for (final p in await store.all())
