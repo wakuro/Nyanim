@@ -40,7 +40,10 @@ String _item(
 ${published == null ? '' : '<pubDate>${HttpDate.format(published).replaceFirst('GMT', '-0000')}</pubDate>'}
 <n:seeders>$seeds</n:seeders><n:leechers>4</n:leechers><n:size>$size</n:size></item>''';
 
-NyaaClient _client(String? Function(Uri uri) feed) {
+NyaaClient _client(
+  String? Function(Uri uri) feed, {
+  Future<Map<int, int>> Function(String, int)? seasonStarts,
+}) {
   final dio = Dio(BaseOptions(baseUrl: 'https://account.invalid/'));
   dio.interceptors.add(
     InterceptorsWrapper(
@@ -62,7 +65,7 @@ NyaaClient _client(String? Function(Uri uri) feed) {
       },
     ),
   );
-  return NyaaClient(dio);
+  return NyaaClient(dio, seasonStarts: seasonStarts);
 }
 
 AnimeCard _card(
@@ -112,6 +115,129 @@ void main() {
     count: 12,
   );
   final conan = _card('anilist:2', 'Case Closed');
+
+  test('une saison isolée confirme la série seulement après vérification de l’épisode', () async {
+    final client = _client(
+      (_) => _item('Bleach S03E11 VOSTFR', 'a'),
+      seasonStarts: (_, _) async => {1: 1, 2: 21, 3: 42},
+    );
+    final cards = [_card('anilist:269', 'Bleach', count: 366)];
+    Future<Set<String>> check(int episode) => client.available(
+      cards,
+      (id) async => switch (id) {
+        'anilist:269:s1:e1' => (season: 1, episode: 1, absolute: 1),
+        'anilist:269:s1:e52' => (season: 3, episode: episode, absolute: 52),
+        _ => null,
+      },
+    );
+    expect(await check(11), {'anilist:269'});
+    expect(await check(12), isEmpty);
+  });
+
+  test(
+    'une partie de Bleach se retrouve par sa plage vérifiée en saison 17',
+    () async {
+      final part = _card(
+        'part',
+        'BLEACH: Sennen Kessen-hen - Ketsubetsu-tan',
+        alias: 'BLEACH: Thousand-Year Blood War - The Separation',
+        count: 13,
+        year: 2023,
+      );
+      final client = _client(
+        (uri) => uri.queryParameters['q'] == '"BLEACH" S17E14'
+            ? _item(
+                'Bleach - Thousand-Year Blood War (2023) - Partie 02 - S17E14-26 (MULTi-FRENCH/VOSTFR) BDrip 1080p',
+                'a',
+              )
+            : _item('Bleach S17E50 VOSTFR', 'b'),
+      );
+      expect(
+        await client.available([
+          part,
+        ], (id) async => (season: 17, episode: 14, absolute: 380)),
+        {'part'},
+      );
+      final versions = await client.sources(
+        Anime(
+          id: part.id,
+          canonicalTitle: part.canonicalTitle,
+          titleEnglish: part.titleEnglish,
+          numberOfSeasons: 1,
+          seasonYear: 2023,
+          kind: 'tv',
+          status: 'finished',
+          episodes: const [],
+        ),
+        const Episode(id: 'part:s1:e13', seasonNumber: 1, episodeNumber: 13),
+        _prefs,
+        numbering: (season: 17, episode: 26, absolute: 392),
+      );
+      expect(versions.defaultSource?.infoHash, 'a' * 40);
+      expect(versions.defaultSource?.flags, contains('season_start:14'));
+    },
+  );
+
+  test(
+    'les intégrales anciennes sont partagées entre découverte et épisodes',
+    () async {
+      for (final (title, count, release) in [
+        (
+          'Black Clover',
+          170,
+          '[Erai-raws] Black Clover (TV) - 001 ~ 170 [1080p][BATCH][Multiple Subtitle] [ENG][POR-BR][SPA-LA][FRE][GER]',
+        ),
+        ('Bleach', 366, 'Bleach INTÉGRALE - 001 ~ 366 VOSTFR [BD 1080p] -EDC'),
+      ]) {
+        final show = Anime(
+          id: 'original',
+          canonicalTitle: title,
+          kind: 'tv',
+          mediaType: 'movie', // ancien classement avant correction du type
+          status: 'finished',
+          numberOfEpisodes: count,
+          episodes: const [],
+        );
+        var requests = 0;
+        final client = _client((uri) {
+          if (uri.queryParameters['q'] != '"$title" $count') {
+            return _item('$title S17E42 VOSTFR', 'f');
+          }
+          requests++;
+          return _item(release, 'a') +
+              _item('$title 001-$count MULTI [FRE]', 'b') +
+              _item('$title 001-$count [Multiple Subtitle][ENG][GER]', 'c') +
+              _item('$title 001-$count [Multiple Subtitle][FRE] VF', 'd');
+        });
+        expect(
+          await client.available([
+            _card('original', title, count: count),
+          ], _unknown),
+          {'original'},
+        );
+        for (final n in [for (var i = 1; i <= 20; i++) i, 52, count]) {
+          final versions = await client.sources(
+            show,
+            Episode(id: 'e$n', seasonNumber: 1, episodeNumber: n),
+            _prefs,
+            numbering: title == 'Bleach' && n == 52
+                ? (season: 3, episode: 11, absolute: 52)
+                : null,
+          );
+          final source = versions.defaultSource;
+          expect(source?.infoHash, 'a' * 40);
+          expect(source?.languageKind, 'vostfr');
+          expect(source?.flags, contains('absolute_batch'));
+          expect(
+            versions.candidates.where((s) => s.languageKind != 'vf'),
+            hasLength(1),
+          );
+          expect(versions.absoluteNumber, n);
+        }
+        expect(requests, 1);
+      }
+    },
+  );
 
   test(
     'la résolution retrouve les variantes de ponctuation des titres longs',

@@ -16,6 +16,7 @@ Anime _forEpisode(AnimeCard card, int n) => Anime(
   status: card.status,
   seasonYear: card.seasonYear,
   numberOfSeasons: 1,
+  numberOfEpisodes: card.episodeCount,
   episodes: [
     Episode(id: _episodeKey(card.id, n), seasonNumber: 1, episodeNumber: n),
   ],
@@ -54,6 +55,16 @@ EpisodeSources? _decodeVersions(CachedVersion row) {
         )
         .toList();
     if (versions.isEmpty) return null;
+    // Les anciens lots ne précisent pas si les numéros sont absolus.
+    if (versions.any(
+      (s) =>
+          s.id.startsWith('nyaa:') &&
+          s.flags.contains('batch') &&
+          !s.flags.contains('absolute_batch') &&
+          s.seasonBatchStart == null,
+    )) {
+      return null;
+    }
     return EpisodeSources(
       episodeId: row.target,
       seasonNumber: row.season,
@@ -135,6 +146,29 @@ extension VersionCache on LocalCatalog {
           .where((s) => !s.flags.contains('unbounded_batch')),
       const Preferences(),
     ).length;
+  }
+
+  Future<List<String>> filmVersions(String id, String episodeId) async {
+    if (store.db.isClosing) return [];
+    final batches = await _cachedBatches(id, episodeId, await store.all());
+    final versions = <String, Set<String>>{};
+    for (final s in rankVersions(
+      batches.values.expand((b) => b.candidates),
+      const Preferences(),
+    )) {
+      for (final lang in s.audioLangs) {
+        final qualities = versions.putIfAbsent(
+          versionLabel(lang),
+          () => <String>{},
+        );
+        if (RegExp(r'^\d{3,4}p$').hasMatch(s.resolution)) {
+          qualities.add(s.resolution);
+        }
+      }
+    }
+    return [
+      for (final v in versions.entries) [v.key, ...v.value].join(' · '),
+    ];
   }
 
   Future<EpisodeSources?> _versions(

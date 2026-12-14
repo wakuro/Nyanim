@@ -43,6 +43,29 @@ final detailArtworkProvider = FutureProvider.autoDispose.family<void, String>((
 });
 
 typedef EpisodeWindow = ({Anime anime, int? season, int? episode});
+
+final relatedProvider = FutureProvider.autoDispose
+    .family<List<AnimeCard>, String>((ref, id) async {
+      final repo = ref.watch(catalogRepositoryProvider);
+      ref.watch(searchRevisionProvider);
+      if (repo is! LocalCatalog) return [];
+      return repo.related(id);
+    });
+
+final seasonStartsProvider = FutureProvider.autoDispose
+    .family<Map<int, int>, (String, int)>((ref, key) async {
+      final repo = ref.watch(catalogRepositoryProvider);
+      if (repo is! LocalCatalog) return {};
+      return repo.metadata.seasonStarts(key.$1, key.$2);
+    });
+
+final filmVersionsProvider = FutureProvider.autoDispose
+    .family<List<String>, (Anime, Episode)>((ref, key) async {
+      final repo = ref.watch(catalogRepositoryProvider);
+      if (repo is! LocalCatalog) return [];
+      ref.watch(warmEpisodeProvider((key.$1, key.$2, 0)));
+      return repo.filmVersions(key.$1.id, key.$2.id);
+    });
 final episodeDetailsProvider = StreamProvider.autoDispose
     .family<Anime, EpisodeWindow>((ref, window) async* {
       final anime = window.anime;
@@ -139,7 +162,7 @@ final warmEpisodeProvider = FutureProvider.autoDispose
 // Ne pas placer les centaines d'épisodes d'une longue série dans la file.
 // Les tuiles construites par la grille passent devant le lot en attente.
 final warmSeasonProvider = FutureProvider.autoDispose
-    .family<void, (Anime, int)>((ref, key) async {
+    .family<void, (Anime, int, int?, int?)>((ref, key) async {
       final catalog = ref.watch(catalogRepositoryProvider);
       if (catalog is! LocalCatalog) return;
       final queue = ref.watch(sourceQueueProvider);
@@ -154,6 +177,8 @@ final warmSeasonProvider = FutureProvider.autoDispose
           .where(
             (e) =>
                 e.seasonNumber == key.$2 &&
+                e.episodeNumber >= (key.$3 ?? 0) &&
+                (key.$4 == null || e.episodeNumber < key.$4!) &&
                 e.airDate?.isAfter(DateTime.now()) != true,
           )
           .toList();

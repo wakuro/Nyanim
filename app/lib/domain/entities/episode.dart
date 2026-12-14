@@ -162,6 +162,13 @@ class EpisodeSource {
   final int seeders;
   final int leechers;
   final List<String> flags;
+  int? get seasonBatchStart {
+    final flag = flags.where((s) => s.startsWith('season_start:')).firstOrNull;
+    return flag == null
+        ? null
+        : int.tryParse(flag.substring('season_start:'.length));
+  }
+
   final String? releaseGroup;
   final bool isDefault;
 

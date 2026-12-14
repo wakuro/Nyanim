@@ -354,13 +354,14 @@ const server = http.createServer(async (req, res) => {
       if (typeof magnet !== 'string' || !magnet.startsWith('magnet:')) {
         return sendJson(res, 400, { error: 'Lien magnet absent ou invalide.' });
       }
-      const fields = TARGET_FIELDS.filter((field) => Object.hasOwn(request, field));
+      const coordinates = Object.hasOwn(request, 'seasonStart') ? [...TARGET_FIELDS, 'seasonStart'] : TARGET_FIELDS;
+      const fields = coordinates.filter((field) => Object.hasOwn(request, field));
       if (fields.some((field) => !Number.isSafeInteger(request[field]) || request[field] < 0)) {
         return sendJson(res, 400, { error: 'Coordonnées de lecture invalides.' });
       }
       // L’autorisation précède le contact avec l’essaim. Les champs absents
       // gardent leur place dans la signature ; zéro est un index valide.
-      const signed = fields.length ? [magnet, ...TARGET_FIELDS.map((field) => request[field])].join('|') : magnet;
+      const signed = fields.length ? [magnet, ...coordinates.map((field) => request[field])].join('|') : magnet;
       if (!verify(signed, req.headers['x-anima-signature'])) {
         return sendJson(res, 403, { error: 'Préparation non autorisée.' });
       }

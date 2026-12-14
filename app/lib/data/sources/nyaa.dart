@@ -17,7 +17,9 @@ part 'nyaa_release.dart';
 
 /// Le Dio est celui de la source publique, sans session Nyanim.
 class NyaaClient {
-  NyaaClient(Dio dio) : _dio = dio;
+  NyaaClient(Dio dio, {this.seasonStarts}) : _dio = dio;
+
+  final Future<Map<int, int>> Function(String, int)? seasonStarts;
 
   final Dio _dio;
   final _searches = Pool(3);
@@ -34,8 +36,11 @@ class NyaaClient {
 
   Future<List<_Release>> _feed({String? uploader, String? query, int? page}) {
     final key = (uploader, query, page);
-    final cached = _recent[key];
+    final cached = _recent.remove(key);
     if (cached != null && cached.until.isAfter(DateTime.now())) {
+      // Garder l'intégrale partagée pendant les recherches de versions
+      // propres à chaque épisode, sans prolonger sa durée de validité.
+      _recent[key] = cached;
       return Future.value(cached.items);
     }
     return _pending.putIfAbsent(key, () async {
@@ -147,21 +152,70 @@ class NyaaClient {
     Exception? failure;
     var succeeded = false;
     await Future.wait(
-      _queries(works).map(
-        (query) => _searches.withResource(() async {
+      {
+            ..._queries(works),
+            for (final work in works.where((w) => !w.movie).take(50))
+              ..._archiveQueries(work.card.episodeCount, work.titles.values),
+          }
+          .take(16)
+          .map(
+            (query) => _searches.withResource(() async {
+              try {
+                for (final release in await _feed(query: query)) {
+                  if (release.hasFrenchSubs) releases[release.hash] = release;
+                }
+                succeeded = true;
+              } on Exception catch (error) {
+                failure = error;
+              }
+            }),
+          ),
+    );
+    if (!succeeded && failure != null) throw failure!;
+    final confirmed = await _available(
+      works,
+      releases.values,
+      numbering,
+      _numberings,
+      seasonStarts,
+    );
+    // Quand une suite occupe tout le flux, chercher le début des parties
+    // manquantes par leurs coordonnées de diffusion, puis revérifier le lot.
+    final missing = works
+        .where(
+          (w) =>
+              !w.movie && !confirmed.contains(w.card.id) && w.roots.isNotEmpty,
+        )
+        .take(4);
+    final before = releases.length;
+    await Future.wait(
+      missing.map(
+        (work) => _searches.withResource(() async {
+          final start = await work.lookup(numbering, 1);
+          if (start == null || start.season <= 1) return;
           try {
+            final query = _seasonQuery(
+              work.roots.values.reduce((a, b) => a.length <= b.length ? a : b),
+              start.season,
+              start.episode,
+            );
             for (final release in await _feed(query: query)) {
               if (release.hasFrenchSubs) releases[release.hash] = release;
             }
-            succeeded = true;
-          } on Exception catch (error) {
-            failure = error;
+          } on Exception {
+            // Recherche complémentaire facultative.
           }
         }),
       ),
     );
-    if (!succeeded && failure != null) throw failure!;
-    return _available(works, releases.values, numbering, _numberings);
+    if (releases.length == before) return confirmed;
+    return _available(
+      works,
+      releases.values,
+      numbering,
+      _numberings,
+      seasonStarts,
+    );
   }
 
   Future<List<String>> latest() async {
@@ -208,7 +262,7 @@ class NyaaClient {
     Preferences preferences, {
     BroadcastNumbering? numbering,
   }) async {
-    final movie = isMovieKind(anime.kind) || anime.mediaType == 'movie';
+    final movie = isMovieKind(anime.kind);
     final aliases = [
       anime.canonicalTitle,
       anime.titleEnglish,
@@ -219,6 +273,7 @@ class NyaaClient {
     // AniList publie aussi des fiches indépendantes pour les suites. Seul
     // un numéro explicite et non contradictoire permet de changer de saison.
     final broadcast = movie ? null : numbering;
+    String? partQuery;
     final episodeNumber = broadcast?.episode ?? episode.episodeNumber;
     var seasonNumber = broadcast?.season ?? episode.seasonNumber;
     if (!movie && episode.seasonNumber == 1 && anime.numberOfSeasons == 1) {
@@ -239,10 +294,21 @@ class NyaaClient {
       }
       if (broadcast != null && seasonNumber > 1) {
         final roots = aliases
+            .where((s) => s.contains(RegExp(r'[:：]|\s[-–—]\s')))
             .map((s) => s.split(RegExp(r'[:：]|\s[-–—]\s')).first.trim())
             .where((s) => s.length >= 4)
             .toList();
         aliases.addAll(roots);
+        aliases.addAll(
+          aliases
+              .where((s) => s.contains(':') && s.contains(' - '))
+              .map((s) => s.split(' - ').first.trim())
+              .toList(),
+        );
+        final start = episodeNumber - episode.episodeNumber + 1;
+        if (roots.isNotEmpty && start > 0) {
+          partQuery = _seasonQuery(roots.first, seasonNumber, start);
+        }
       }
     }
     final absolute = broadcast != null
@@ -295,6 +361,16 @@ class NyaaClient {
           found[release.hash] = release;
         }
       }
+      final archives = movie
+          ? const <String>[]
+          : _archiveQueries(
+              anime.numberOfEpisodes,
+              [
+                anime.titleEnglish,
+                anime.titleRomaji,
+                anime.canonicalTitle,
+              ].nonNulls,
+            );
       final feeds = [
         if (found.isEmpty)
           _feed(
@@ -306,6 +382,8 @@ class NyaaClient {
             ...markers,
             number,
             if (absolute != null) padded(absolute),
+            if (absolute != null && absolute < 100)
+              absolute.toString().padLeft(3, '0'),
             'batch',
             'complete',
           }),
@@ -340,7 +418,11 @@ class NyaaClient {
         }
       }
 
-      await Future.wait(feeds.map(collect));
+      await Future.wait([
+        ...feeds.map(collect),
+        for (final archive in archives) collect(_feed(query: archive)),
+        if (partQuery != null) collect(_feed(query: partQuery)),
+      ]);
       if (!succeeded) throw failure!;
       if (failure == null &&
           !preferences.dataSaver &&
@@ -371,6 +453,20 @@ class NyaaClient {
       preferences: preferences,
     );
   }
+}
+
+String _seasonQuery(String root, int season, int episode) =>
+    '"${_searchTitle(root)}" S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}';
+
+// Le dernier numéro ramène les intégrales même quand les 75 entrées du RSS
+// sont occupées par une suite. La clé est commune à tous les épisodes.
+Iterable<String> _archiveQueries(int? count, Iterable<String> aliases) sync* {
+  if (count == null || count < 50) return;
+  final terms = aliases
+      .map(_searchTitle)
+      .where((s) => s.isNotEmpty && s.length <= 150)
+      .toSet();
+  if (terms.isNotEmpty) yield '"${terms.first}" $count';
 }
 
 // Les apostrophes et la ponctuation finale sont souvent absentes du flux.

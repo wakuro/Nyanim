@@ -30,6 +30,38 @@ class MetadataClient {
   final Dio _dio;
   final ui.PlatformDispatcher _dispatcher;
   final _mappings = _Recent<String, _Json>(16);
+  final _links = <String, List<AnimeCard>>{};
+  List<AnimeCard> related(String id) => _links[id] ?? const [];
+
+  // Les bornes ne servent qu'au découpage de la grille. Les identifiants
+  // de suivi et les coordonnées utilisées pour la lecture restent distincts.
+  Future<Map<int, int>> seasonStarts(String id, int count) async {
+    final key = RegExp(r'^anilist:([1-9]\d*)$').firstMatch(id);
+    if (key == null) return {};
+    final body = await _mapping(key[1]!);
+    final map = body['mappings'];
+    final rows = body['episodes'];
+    if (map['type'] != 'TV' ||
+        _positive(map['thetvdb_id']) == null ||
+        rows is! _Json) {
+      return {};
+    }
+    final starts = <int, int>{};
+    for (var n = 1; n <= count; n++) {
+      final row = rows['$n'];
+      if (row is! _Json ||
+          row['tvdbShowId'] != map['thetvdb_id'] ||
+          row['episodeNumber'] != 1 ||
+          row['absoluteEpisodeNumber'] != n) {
+        continue;
+      }
+      final season = _positive(row['seasonNumber']);
+      if (season == null || season != starts.length + 1) return {};
+      starts[season] = n;
+    }
+    return starts[1] == 1 && starts.length > 1 ? starts : {};
+  }
+
   final _seasons = _Recent<(int, int), Map<int, EpisodeText>>(8);
   final _artwork = _Recent<String, PublicArtwork>(
     64,
@@ -489,6 +521,33 @@ class MetadataClient {
         (card.status == 'finished' && episodes.isNotEmpty
             ? episodes.length
             : null);
+    final links = <AnimeCard>[];
+    for (final edge in media['relations']?['edges'] ?? const []) {
+      final node = edge?['node'];
+      if (node is! _Json ||
+          node['type'] != 'ANIME' ||
+          node['id'] == anilistId ||
+          ![
+            'PREQUEL',
+            'SEQUEL',
+            'SIDE_STORY',
+            'PARENT',
+            'ALTERNATIVE',
+          ].contains(edge['relationType'])) {
+        continue;
+      }
+      final other = _card(node);
+      if (other == null || other.status == 'not_yet_released') continue;
+      if (!card.isMovie &&
+          (!['PREQUEL', 'SEQUEL'].contains(edge['relationType']) ||
+              !['tv', 'ona'].contains(other.kind))) {
+        continue;
+      }
+      links.add(other);
+    }
+    _links.remove(id);
+    _links[id] = links.take(8).toList();
+    if (_links.length > 32) _links.remove(_links.keys.first);
     return Anime(
       id: id,
       tmdbId: legacy ? number : null,
@@ -509,6 +568,11 @@ class MetadataClient {
       seasonYear: card.seasonYear,
       seasonName: _text(media['season'])?.toLowerCase(),
       externalPopularity: _positive(media['popularity']),
+      createdBy: {
+        for (final edge in media['staff']?['edges'] ?? const [])
+          if (edge?['role'] == 'Director')
+            if (_text(edge?['node']?['name']?['full']) case final name?) name,
+      }.toList(),
       studios: [
         for (final studio in media['studios']?['nodes'] ?? const [])
           if (_text(studio?['name']) case final name?) name,
@@ -767,6 +831,8 @@ const _detail = r'''
 query Detail($id: Int!, $now: Int!) {
   Media(id: $id, type: ANIME, isAdult: false) {
     ...Card season popularity studios(isMain: true) { nodes { name } }
+    staff(perPage: 16, sort: RELEVANCE) { edges { role node { name { full } } } }
+    relations { edges { relationType node { type ...Card } } }
     nextAiringEpisode { episode airingAt } streamingEpisodes { title thumbnail }
   }
   Page(perPage: 50) {

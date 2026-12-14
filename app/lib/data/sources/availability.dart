@@ -32,6 +32,17 @@ Stream<T> _withExpiry<T>(Stream<T> input) => Stream.multi((out) {
 });
 
 extension CatalogAvailability on LocalCatalog {
+  Future<List<AnimeCard>> related(String id) async {
+    if (store.db.isClosing) return [];
+    final links = metadata.related(id);
+    if (links.isEmpty) return [];
+    final saved = await confirmedIds();
+    if ((await settings.getPreferences()).valueOrNull?.dataSaver == true) {
+      return links.where((c) => saved.contains(c.id)).toList();
+    }
+    return _verified(links);
+  }
+
   Future<List<VostfrProof>> _proofs() async {
     final active = (await store.all())
         .where((p) => p.active)

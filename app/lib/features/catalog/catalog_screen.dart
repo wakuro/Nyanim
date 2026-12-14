@@ -24,6 +24,8 @@ import 'menus/episode_menu.dart';
 import 'widgets/episode_tile.dart';
 import 'widgets/library_action.dart';
 
+part 'film_details.dart';
+
 /// La fiche d'une œuvre. **Un écran, pas deux.**
 ///
 /// La fiche compacte ne transporte que le nombre de sources par épisode.
@@ -58,6 +60,7 @@ const _hydrationAttempts = 15;
 
 class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   int? _season;
+  int? _range;
   Timer? _hydrationTimer;
   Timer? _scrollTimer;
   int? _visibleEpisode;
@@ -204,20 +207,77 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
           seasons: seasons,
         );
 
-    final episodes =
+    final seasonEpisodes =
         allEpisodes.where((e) => e.seasonNumber == activeSeason).toList()
           ..sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
 
-    final resume = _nextEpisode(allEpisodes, progress);
+    final overallResume = _nextEpisode(allEpisodes, progress);
+    final isMovie = isMovieKind(detail?.kind ?? cached?.kind ?? '');
+    final links = fresh != null && public && !widget.autoplay
+        ? ref.watch(relatedProvider(widget.animeId)).valueOrNull ??
+              const <AnimeCard>[]
+        : const <AnimeCard>[];
+    final ranges = <AnimeSeasonInfo>[];
+    if (!isMovie &&
+        seasons.length <= 1 &&
+        seasonEpisodes.length >= 50 &&
+        widget.animeId.startsWith('anilist:')) {
+      final count = seasonEpisodes.last.episodeNumber;
+      final starts =
+          ref
+              .watch(seasonStartsProvider((widget.animeId, count)))
+              .valueOrNull ??
+          const <int, int>{};
+      // Certaines séries sont réellement diffusées en continu. Donner des
+      // repères numériques sans inventer des saisons pour ces fiches.
+      final bounds = starts.isEmpty
+          ? [for (var n = 1; n <= count; n += 50) n]
+          : starts.values.toList();
+      if (bounds.length > 1) {
+        for (final (i, first) in bounds.indexed) {
+          final last = i + 1 < bounds.length ? bounds[i + 1] - 1 : count;
+          ranges.add(
+            AnimeSeasonInfo(
+              seasonNumber: first,
+              title: starts.isEmpty
+                  ? 'Épisodes $first à $last'
+                  : 'Saison ${i + 1} · $first à $last',
+            ),
+          );
+        }
+      }
+    }
+    final target = _range ?? overallResume?.episodeNumber ?? 1;
+    final first = ranges
+        .where((r) => r.seasonNumber <= target)
+        .lastOrNull
+        ?.seasonNumber;
+    final end = ranges
+        .where((r) => r.seasonNumber > target)
+        .firstOrNull
+        ?.seasonNumber;
+    final episodes = first == null
+        ? seasonEpisodes
+        : seasonEpisodes
+              .where(
+                (e) =>
+                    e.episodeNumber >= first &&
+                    (end == null || e.episodeNumber < end),
+              )
+              .toList();
+    final resume = _range == null
+        ? overallResume
+        : _nextEpisode(episodes, progress);
     final prepare =
         detail != null &&
         !widget.autoplay &&
         ModalRoute.isCurrentOf(context) != false;
     if (prepare && resume != null) {
       ref.watch(warmEpisodeProvider((detail, resume, 0)).select((_) => null));
-      if (!isMovieKind(detail.kind)) {
+      if (!isMovie) {
         ref.watch(
-          warmSeasonProvider((detail, activeSeason)).select((_) => null),
+          warmSeasonProvider((detail, activeSeason, first, end))
+              .select((_) => null),
         );
       }
     }
@@ -236,10 +296,6 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
         context.go('/player/${resume.id}?animeId=${widget.animeId}');
       });
     }
-    // Un film n'a pas de liste d'épisodes : une seule pièce, une fiche plus
-    // courte qui va droit à l'action de lecture.
-    final isMovie = (detail?.kind ?? cached?.kind) == 'movie';
-
     return CustomScrollView(
       // Préparer environ une rangée supplémentaire, avec la même clé de
       // décodage que les vignettes visibles, sans charger toute la série.
@@ -247,6 +303,7 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
       slivers: [
         SliverToBoxAdapter(
           child: _Header(
+            continuous: ranges.isNotEmpty,
             animeId: widget.animeId,
             // Le francais d'abord, comme partout ailleurs ; le titre
             // secondaire garde le romaji, qui reste le nom sous lequel on
@@ -271,6 +328,12 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                 : progress[resume.id]?.progressSeconds,
           ),
         ),
+        if (isMovie && detail != null)
+          SliverToBoxAdapter(
+            child: _FilmDetails(detail, prepare ? resume : null),
+          ),
+        if (links.isNotEmpty)
+          SliverToBoxAdapter(child: _RelatedTitles(links, film: isMovie)),
         if (failed && allEpisodes.isEmpty)
           SliverToBoxAdapter(child: retry)
         else if (detail != null && allEpisodes.isEmpty)
@@ -310,7 +373,16 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                   // Le sélecteur de saison occupe la place du titre plutôt
                   // qu'une rangée à lui : « Saison 2 » dit déjà qu'on regarde
                   // des épisodes. Une œuvre à saison unique garde le mot.
-                  seasons.length > 1
+                  ranges.isNotEmpty
+                      ? _SeasonSelector(
+                          seasons: ranges,
+                          active: first!,
+                          onSelected: (n) => setState(() {
+                            _scrollTimer?.cancel();
+                            _pendingEpisode = _visibleEpisode = _range = n;
+                          }),
+                        )
+                      : seasons.length > 1
                       ? _SeasonSelector(
                           seasons: seasons,
                           active: activeSeason,
@@ -326,7 +398,9 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                         ),
                   if (episodes.isNotEmpty)
                     Text(
-                      '${episodes.length} disponible${episodes.length > 1 ? 's' : ''}',
+                      ranges.isEmpty
+                          ? '${episodes.length} disponible${episodes.length > 1 ? 's' : ''}'
+                          : '${seasonEpisodes.length} épisodes au total',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                 ],
@@ -659,6 +733,7 @@ class _SeasonSelector extends StatelessWidget {
 
 class _Header extends ConsumerWidget {
   const _Header({
+    required this.continuous,
     required this.animeId,
     required this.title,
     required this.secondaryTitle,
@@ -678,6 +753,7 @@ class _Header extends ConsumerWidget {
   final String? bannerUrl;
   final String? coverUrl;
   final Color tone;
+  final bool continuous;
   final Anime? detail;
   final AnimeCard? fallbackCard;
   final UserAnimeState? state;
@@ -702,6 +778,8 @@ class _Header extends ConsumerWidget {
         ? poster
         : AnimeContextMenu(card: fallbackCard!, child: poster);
     final actions = _Actions(
+      continuous: continuous,
+      film: isMovieKind(detail?.kind ?? fallbackCard?.kind ?? ''),
       animeId: animeId,
       state: state,
       resume: resume,
@@ -1001,9 +1079,10 @@ class _MetaRow extends StatelessWidget {
           emphasized: status == 'releasing',
         ),
         if (year != null) ClayBadge(label: '$year'),
-        if (detail != null && detail!.episodes.isNotEmpty)
+        if (!isMovieKind(kind) && detail != null && detail!.episodes.isNotEmpty)
           ClayBadge(label: '${detail!.episodes.length} ÉPISODES'),
-        if (detail?.numberOfEpisodes != null &&
+        if (!isMovieKind(kind) &&
+            detail?.numberOfEpisodes != null &&
             detail!.numberOfEpisodes != detail!.episodes.length)
           ClayBadge(label: '${detail!.numberOfEpisodes} ATTENDUS TMDB'),
         if (detail?.voteCount != null)
@@ -1014,7 +1093,7 @@ class _MetaRow extends StatelessWidget {
           ClayBadge(label: detail!.originCountry.join('/')),
         if (detail?.networks.isNotEmpty ?? false)
           ClayBadge(label: detail!.networks.first),
-        if (studios.isNotEmpty)
+        if (!isMovieKind(kind) && studios.isNotEmpty)
           Text(studios.take(2).join(', '), style: theme.textTheme.bodySmall),
       ],
     );
@@ -1081,12 +1160,16 @@ class _SynopsisState extends State<_Synopsis> {
 
 class _Actions extends StatelessWidget {
   const _Actions({
+    required this.continuous,
+    required this.film,
     required this.animeId,
     required this.state,
     required this.resume,
     required this.resumeProgress,
   });
 
+  final bool continuous;
+  final bool film;
   final String animeId;
   final UserAnimeState? state;
   final Episode? resume;
@@ -1097,8 +1180,12 @@ class _Actions extends StatelessWidget {
     final p = context.palette;
     final started = (resumeProgress ?? 0) > 0;
 
-    final label = resume == null
+    final label = film
+        ? (started ? 'Reprendre le film' : 'Lire le film')
+        : resume == null
         ? 'Lire'
+        : continuous
+        ? '${started ? 'Reprendre' : 'Lire'} l’épisode ${resume!.episodeNumber}'
         : '${started ? 'Reprendre' : 'Lire'} '
               'S${resume!.seasonNumber.toString().padLeft(2, '0')}'
               ' É${resume!.episodeNumber.toString().padLeft(2, '0')}';

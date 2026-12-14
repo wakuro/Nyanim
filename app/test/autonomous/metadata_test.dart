@@ -86,6 +86,95 @@ Future<Uint8List> _png(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'bornes des saisons avec épisode absent et propriétaire TVDB vérifié',
+    () async {
+      final starts = [
+        1,
+        21,
+        42,
+        64,
+        92,
+        110,
+        132,
+        152,
+        168,
+        190,
+        206,
+        213,
+        230,
+        266,
+        317,
+        343,
+      ];
+      Map<String, Object> response({bool wrongOwner = false}) => {
+        'mappings': {'anilist_id': 269, 'type': 'TV', 'thetvdb_id': 74796},
+        'episodes': {
+          for (final (index, n) in starts.indexed)
+            '$n': {
+              'tvdbShowId': wrongOwner && n == 110 ? 999 : 74796,
+              'seasonNumber': index + 1,
+              'episodeNumber': 1,
+              'absoluteEpisodeNumber': n,
+            },
+        },
+      };
+      final good = _client((_) => response());
+      expect(await good.seasonStarts('anilist:269', 366), {
+        for (final (index, n) in starts.indexed) index + 1: n,
+      });
+      expect(await good.numbering('anilist:269:s1:e101'), isNull);
+      final other = _client((_) => response(wrongOwner: true));
+      expect(await other.seasonStarts('anilist:269', 366), isEmpty);
+    },
+  );
+
+  test(
+    'la fiche conserve les crédits et uniquement les relations animées',
+    () async {
+      final client = _client(
+        (_) => {
+          'data': {
+            'Media': {
+              ..._movie,
+              'staff': {
+                'edges': [
+                  {
+                    'role': 'Director',
+                    'node': {
+                      'name': {'full': 'Hayao Miyazaki'},
+                    },
+                  },
+                  {
+                    'role': 'Animation Director',
+                    'node': {
+                      'name': {'full': 'Autre'},
+                    },
+                  },
+                ],
+              },
+              'relations': {
+                'edges': [
+                  {
+                    'relationType': 'PREQUEL',
+                    'node': {..._series, 'type': 'ANIME'},
+                  },
+                  {
+                    'relationType': 'ADAPTATION',
+                    'node': {..._series, 'id': 5, 'type': 'MANGA'},
+                  },
+                ],
+              },
+            },
+          },
+        },
+      );
+      final film = await client.detail('anilist:199');
+      expect(film.createdBy, ['Hayao Miyazaki']);
+      expect(client.related(film.id).single.id, 'anilist:1');
+    },
+  );
   group('Identité TMDB', () {
     const film = 'No Game No Life Zero';
     const id = 'anilist:21875';

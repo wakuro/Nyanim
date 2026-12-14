@@ -129,6 +129,16 @@ class _Release {
     var title = head
         .substring(0, marker?.start ?? number?.start ?? head.length)
         .replaceFirst(_edges, '');
+    if (last != null) {
+      title = title
+          .replaceFirst(_pattern(r'\s+(?:int[eé]grale|pack)\s*$'), '')
+          .replaceFirst(_edges, '');
+      if (season != null) {
+        title = title
+            .replaceFirst(_pattern(r'\s+[-–—]\s+partie\s+\d+$'), '')
+            .replaceFirst(_edges, '');
+      }
+    }
     final date = _year.allMatches(title).lastOrNull;
     final year = date != null && date.end == title.length && date.start > 0
         ? int.parse(date[1]!)
@@ -145,7 +155,7 @@ class _Release {
     final aliases = {
       _key(title),
       if (year != null) _key('$title $year'),
-      if (alias != null) _key(alias[1]!),
+      if (alias != null && _key(alias[1]!) != 'tv') _key(alias[1]!),
     };
     // Le dernier bloc Tsundere-Raws contient aussi les titres romaji.
     final synonyms = RegExp(r'\(([^()]*)\)\s*$')
@@ -187,10 +197,11 @@ class _Release {
     int? expectedYear,
   ) {
     if (!aliases.any(titles.contains)) return false;
+    if (year != null && expectedYear != null && year != expectedYear) {
+      return false;
+    }
     if (movie) {
-      return season == null &&
-          first == null &&
-          (year == null || expectedYear == null || year == expectedYear);
+      return season == null && first == null;
     }
     if (season != null && season != targetSeason) return false;
     if (first == null) return season != null && season! > 0 && episode > 0;
@@ -246,6 +257,8 @@ class _Release {
       leechers: leechers,
       flags: [
         if (batch) 'batch',
+        if (last != null && season == null) 'absolute_batch',
+        if (batch && season != null) 'season_start:${first ?? 1}',
         if (batch && first == null) 'unbounded_batch',
         if (RegExp(r'\bmulti\b').hasMatch(tags)) 'multilingual',
       ],
@@ -316,6 +329,15 @@ String _language(String tags) {
   if (sub && vf) return 'multi';
   if (sub) return 'vostfr';
   if (vf) return 'vf';
+  // Liste de langues rattachée explicitement aux sous-titres. Un code
+  // [FRE] isolé peut aussi désigner une piste audio.
+  if (!RegExp(r'\b(?:vosta|dub(?:bed)?|dual[ -]?audio|multi[ -]?audio)\b')
+          .hasMatch(tags) &&
+      RegExp(
+        r'\[(?:multiple subtitles?|multi[ -]?subs?|subtitles?)\](?:\s*\[[a-z]{2,3}(?:-[a-z]{2,3})?\])*\s*\[(?:fre|fra|fr)\]',
+      ).hasMatch(tags)) {
+    return 'vostfr';
+  }
   return 'unknown';
 }
 

@@ -34,9 +34,10 @@ export function videoChoices(files) {
 
 // Les marqueurs de saison peuvent être dans un dossier. Les numéros
 // d'épisode, en revanche, ne sont lus que dans le nom du fichier.
-function matchesEpisode(file, { season, episode, absolute }, single) {
+function matchesEpisode(file, { season, episode, absolute }, single, collectNumber) {
   const parts = (file.path || file.name).replaceAll('_', ' ').split(/[/\\]/);
-  const stem = path.parse(parts.pop()).name;
+  // Un CRC comme [FF39E776] ressemble à un double épisode « 39E776 ».
+  const stem = path.parse(parts.pop()).name.replace(/\[[a-f\d]{8}\]/gi, ' ');
   const seasons = new Set();
   for (const dir of parts) {
     const markers = [...dir.matchAll(SEASON)];
@@ -64,7 +65,7 @@ function matchesEpisode(file, { season, episode, absolute }, single) {
     // Releases anime : « [Groupe] Titre - 05v2 [1080p] [CRC] ».
     const title = withoutSeason.replace(/\[(\d{1,4}(?:v\d+)?)\]/gi, ' $1 ')
       .replace(/\[[^\]]*\]|\([^)]*\)|\b[hx]\.?26[45]\b/gi, ' ').trim();
-    for (const match of title.matchAll(/(?:^|[ .-])(\d{1,4})(?:v\d+)?(?=$|\s*-|[ .]+(?:\d{3,4}p|vostfr|multi|web|bluray|bd|vf)\b)/gi)) {
+    for (const match of title.matchAll(/(?:^|[ .-])(\d{1,4})(?:v\d+)?(?=$|\s*-|[ .]+(?:\d{3,4}p|vostfr|multi|repack|web|bluray|bd|vf)\b)/gi)) {
       if (!/^(?:19\d\d|20\d\d|480|720|1080|2160)$/.test(match[1])) numbers.add(Number(match[1]));
     }
   }
@@ -72,6 +73,11 @@ function matchesEpisode(file, { season, episode, absolute }, single) {
   if (numbers.size !== 1) return false;
   // S02E17 n'est pas l'épisode 5 de la saison 2, même si son absolu est 17.
   if (local) return numbers.has(episode);
+  if (collectNumber) {
+    collectNumber(file, numbers.values().next().value);
+    return false;
+  }
+  if (!seasons.size && absolute != null && !single) return numbers.has(absolute);
   return numbers.has(episode) || numbers.has(absolute);
 }
 
@@ -84,7 +90,20 @@ export function pickVideoFile(files, target = {}) {
   if (target.season == null && target.episode == null && target.absolute == null) {
     return videos.length === 1 ? videos[0] : undefined;
   }
-  const matches = videos.filter((file) => matchesEpisode(file, target, videos.length === 1));
+  // Un lot S02E01-21 peut contenir 01…21 ou 21…41. Le premier numéro
+  // annoncé sert de repère pour les fichiers sans marqueur SxxExx.
+  const { seasonStart, episode, absolute } = target;
+  const plain = new Map();
+  const collect = seasonStart > 0 && absolute > episode && videos.length > 1
+    ? (file, number) => plain.set(file, number) : null;
+  const matches = videos.filter((file) => matchesEpisode(file, target, videos.length === 1, collect));
+  if (plain.size) {
+    let first = Infinity;
+    for (const n of plain.values()) first = Math.min(n, first);
+    const wanted = first === seasonStart ? episode
+      : first === seasonStart + absolute - episode ? absolute : null;
+    for (const [file, n] of plain) if (n === wanted) matches.push(file);
+  }
   return matches.length === 1 ? matches[0] : undefined;
 }
 

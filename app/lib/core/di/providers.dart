@@ -178,7 +178,10 @@ final metadataProvider = Provider<MetadataClient>(
   (ref) => MetadataClient(_publicClient(ref)),
 );
 final nyaaProvider = Provider<NyaaClient>(
-  (ref) => NyaaClient(_publicClient(ref)),
+  (ref) => NyaaClient(
+    _publicClient(ref),
+    seasonStarts: ref.watch(metadataProvider).seasonStarts,
+  ),
 );
 final _localCatalogProvider = Provider<LocalCatalog>(
   (ref) => LocalCatalog(

@@ -296,6 +296,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             season: season,
             episode: episode,
             absolute: sources?.absoluteNumber,
+            seasonStart: candidate.seasonBatchStart,
             fileIndex: fileIndex,
           );
 

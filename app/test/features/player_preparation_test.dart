@@ -57,6 +57,7 @@ void main() {
           audioCodec: '',
           languageKind: '',
           sourcePlatform: '',
+          flags: const ['batch', 'season_start:1'],
           sizeBytes: 1,
           seeders: 1,
           leechers: 0,
@@ -87,6 +88,7 @@ void main() {
                   season: any(named: 'season'),
                   episode: any(named: 'episode'),
                   absolute: any(named: 'absolute'),
+                  seasonStart: any(named: 'seasonStart'),
                   fileIndex: any(named: 'fileIndex'),
                 ),
         ).thenAnswer((call) async {
@@ -173,6 +175,7 @@ void main() {
             expect(call.namedArguments[#season], choose ? 2 : 4);
             expect(call.namedArguments[#episode], choose ? 3 : 5);
             expect(call.namedArguments[#absolute], choose ? 15 : null);
+            expect(call.namedArguments[#seasonStart], 1);
           }
           expect(call.namedArguments[#position], .5);
           expect(call.namedArguments[#fileIndex], i == 0 ? null : 0);

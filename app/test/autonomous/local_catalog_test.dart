@@ -129,23 +129,42 @@ void main() {
     );
   }
 
-  EpisodeSources versions(String lang) => EpisodeSources(
-    episodeId: episode.id,
-    ranked: [
-      EpisodeSource(
-        id: 'nyaa:$lang',
-        infoHash: lang,
-        magnetUri: 'magnet:$lang',
-        resolution: '1080p',
-        videoCodec: 'avc',
-        audioCodec: 'aac',
-        languageKind: lang,
-        sourcePlatform: 'nyaa',
-        sizeBytes: 2,
-        seeders: 1,
-        leechers: 1,
-      ),
-    ],
+  EpisodeSources versions(String lang, {List<String> flags = const []}) =>
+      EpisodeSources(
+        episodeId: episode.id,
+        ranked: [
+          EpisodeSource(
+            id: 'nyaa:$lang',
+            infoHash: lang,
+            magnetUri: 'magnet:$lang',
+            resolution: '1080p',
+            videoCodec: 'avc',
+            audioCodec: 'aac',
+            languageKind: lang,
+            sourcePlatform: 'nyaa',
+            flags: flags,
+            sizeBytes: 2,
+            seeders: 1,
+            leechers: 1,
+          ),
+        ],
+      );
+  test(
+    'les lots anciens sans convention de numérotation sont résolus à nouveau',
+    () async {
+      final catalog = desktop();
+      when(() => metadata.numbering(any())).thenAnswer((_) async => null);
+      var legacy = true;
+      when(() => nyaa.sources(any(), any(), any(), numbering: null)).thenAnswer(
+        (_) async =>
+            versions('vostfr', flags: ['batch', if (!legacy) 'absolute_batch']),
+      );
+      expect(await catalog.warmEpisode(anime, episode), 1);
+      legacy = false;
+      expect(await catalog.cachedSourceCount(card.id, episode.id), isNull);
+      expect(await catalog.warmEpisode(anime, episode), 1);
+      expect(await catalog.cachedSourceCount(card.id, episode.id), 1);
+    },
   );
   test(
     'une publication VOSTFR remplace immédiatement la VF seule en cache',

@@ -127,7 +127,7 @@ test('un pack reste désélectionné au choix, puis sert des épisodes simultan�
   // Le compteur « uploaded » inclut aussi les métadonnées du torrent.
   assert.equal(requested.size, 0);
   const results = await Promise.all([
-    prepare({ season: 2, episode: 5, absolute: 17 }, '|2|5|17|'),
+    prepare({ season: 2, episode: 5, absolute: 17, seasonStart: 5 }, '|2|5|17||5'),
     prepare({ fileIndex: 2 }, '||||2'),
   ]);
   for (const [i, response] of results.entries()) {

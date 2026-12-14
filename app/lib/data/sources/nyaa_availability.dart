@@ -23,6 +23,10 @@ class _Work {
       if (hint != null) seasons.add(int.parse(hint[1] ?? hint[2]!));
       titles[_key(title)] = title;
       if (!movie) {
+        if (title.contains(':') && title.contains(' - ')) {
+          final arc = title.split(' - ').first.trim();
+          roots[_key(arc)] = arc;
+        }
         final root = title.split(RegExp(r'[:：]|\s[-–—]\s')).first.trim();
         if (root.length >= 4 && root != title) roots[_key(root)] = root;
       }
@@ -34,7 +38,7 @@ class _Work {
   final roots = <String, String>{};
   final seasons = <int>{};
   bool split = false;
-  bool get movie => card.isMovie || card.mediaType == 'movie';
+  bool get movie => card.isMovie;
   int get season => seasons.firstOrNull ?? 1;
 
   bool candidate(_Release release) {
@@ -233,6 +237,7 @@ Future<Set<String>> _available(
   Iterable<_Release> releases,
   _Numbering numbering,
   Pool pool,
+  Future<Map<int, int>> Function(String, int)? seasonStarts,
 ) async {
   final matches = <_Release, Set<String>>{};
   final deferred = <_Work, List<_Release>>{};
@@ -262,6 +267,7 @@ Future<Set<String>> _available(
             final start = await work.lookup(numbering, 1);
             if (start == null) return;
             final lookups = <int, BroadcastNumbering?>{1: start};
+            Map<int, int>? starts;
             // Une valeur absolue n'est pas un numéro local. Retrouver un
             // candidat via le début de la fiche, puis vérifier l'épisode même.
             for (final release in deferred[work]!) {
@@ -269,11 +275,25 @@ Future<Set<String>> _available(
               final base = release.season == null
                   ? start.absolute
                   : start.episode;
-              if (base == null ||
-                  (release.season != null && release.season != start.season)) {
-                continue;
+              if (base == null) continue;
+              var local = first > base ? first - base + 1 : 1;
+              if (release.season != null && release.season != start.season) {
+                final count = card.episodeCount;
+                if (seasonStarts == null ||
+                    start.season != 1 ||
+                    count == null ||
+                    count < 50) {
+                  continue;
+                }
+                try {
+                  starts ??= await seasonStarts(card.id, count);
+                } on Exception {
+                  starts = const {};
+                }
+                final bound = starts[release.season];
+                if (bound == null) continue;
+                local = bound + first - 1;
               }
-              final local = first > base ? first - base + 1 : 1;
               if (card.episodeCount != null && local > card.episodeCount!) {
                 continue;
               }

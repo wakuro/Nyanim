@@ -48,11 +48,42 @@ test('accepte la numérotation absolue sans confondre saison précédente et num
   const ep = video('Série EP1211.mp4');
   assert.equal(pickVideoFile([video('EP1210.mp4'), ep], { absolute: 1211 }), ep);
   assert.equal(pickVideoFile([video('S01E05.mkv'), file], request), file);
-  assert.equal(pickVideoFile([video('05.mkv'), file], request), undefined);
+  assert.equal(pickVideoFile([video('05.mkv'), file], request), file);
   const inSeason = video('Saison 2/017.mkv');
   assert.equal(pickVideoFile([video('Saison 2/018.mkv'), inSeason], request), inSeason);
   assert.equal(pickVideoFile([video('S02E17.mkv')], request), undefined);
   assert.equal(pickVideoFile([video('S02E17.mkv'), file], { absolute: 17 }), file);
+});
+
+test('intégrale en numérotation absolue, sans collision avec le numéro local', () => {
+  const files = Array.from({ length: 366 }, (_, i) => video(`Bleach - ${String(i + 1).padStart(3, '0')} VOSTFR [1080p] -EDC [ABCD1234].mkv`));
+  const target = { season: 3, episode: 11, absolute: 52 };
+  assert.equal(pickVideoFile(files, target), files[51]);
+  assert.equal(pickVideoFile(files.slice(0, 40), target), undefined);
+  assert.equal(pickVideoFile([...files, video('Bleach 052.mkv')], target), undefined);
+});
+
+test('un lot saisonnier peut numéroter les fichiers en absolu ou en local', () => {
+  const target = { season: 2, episode: 21, absolute: 41, seasonStart: 1 };
+  const files = (start) => Array.from({ length: 21 }, (_, i) => video(`Bleach - ${String(start + i).padStart(3, '0')}.mkv`));
+  const absolute = files(21);
+  const local = files(1);
+  assert.equal(pickVideoFile(absolute, target), absolute[20]);
+  assert.equal(pickVideoFile(local, target), local[20]);
+  assert.equal(pickVideoFile([...absolute, ...local], target), undefined);
+  const part = files(14);
+  assert.equal(pickVideoFile(part, { season: 17, episode: 26, absolute: 392, seasonStart: 14 }), part[12]);
+});
+
+test('les sommes de contrôle et la mention REPACK ne masquent pas le numéro', () => {
+  for (const [name, target] of [
+    ['Bleach - 031 VOSTFR [1080p] -EDC [FF39E776].mkv', { season: 2, episode: 11, absolute: 31 }],
+    ['[Erai-raws] Black Clover (TV) - 007 [1080p][Multiple Subtitle][74700E91].mkv', { absolute: 7 }],
+    ['Bleach - Thousand-Year Blood War (2024) - 27 REPACK MULTi BDrip 1080p FLAC x265-GundamGuy.mkv', { season: 17, episode: 27 }],
+  ]) {
+    const file = video(name);
+    assert.equal(pickVideoFile([video('24.mkv'), file], target), file);
+  }
 });
 
 test('ne devine ni une version, ni une saison, ni un épisode contradictoire ou groupé', () => {

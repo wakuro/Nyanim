@@ -151,6 +151,179 @@ void main() {
   );
 
   testWidgets(
+    'passer à la saison 3 conserve les identifiants absolus et le suivi',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1240, 1200));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      const id = 'anilist:269';
+      final series = Anime(
+        id: id,
+        canonicalTitle: 'Bleach',
+        kind: 'tv',
+        mediaType: 'movie',
+        status: 'finished',
+        episodes: [
+          for (var n = 1; n <= 63; n++)
+            Episode(id: '$id:s1:e$n', seasonNumber: 1, episodeNumber: n),
+        ],
+      );
+      when(() => catalog.getAnime(id))
+          .thenAnswer((_) async => Result.ok(series));
+      final progress = StreamController<Map<String, UserEpisodeProgress>>();
+      addTearDown(progress.close);
+      progress.add({});
+      await t.pumpWidget(
+        app(
+          const CatalogScreen(animeId: id),
+          extra: [
+            cachedCardProvider(id).overrideWith((_) => Stream.value(null)),
+            animeStateProvider(id).overrideWith((_) => Stream.value(null)),
+            animeEpisodeProgressProvider(id)
+                .overrideWith((_) => progress.stream),
+            relatedProvider(id).overrideWith((_) async => []),
+            seasonStartsProvider((id, 63))
+                .overrideWith((_) async => {1: 1, 2: 21, 3: 42}),
+          ],
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Saison 1 · 1 à 20'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Saison 3 · 42 à 63'));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<EpisodeTile>(find.byType(EpisodeTile).first).episode.id,
+        '$id:s1:e42',
+      );
+      expect(find.text('Lire l’épisode 42'), findsOneWidget);
+      progress.add({
+        for (final n in [2, 52])
+          '$id:s1:e$n': UserEpisodeProgress(
+            episodeId: '$id:s1:e$n',
+            animeId: id,
+            progressSeconds: 160,
+            isCompleted: false,
+            updatedAt: DateTime.utc(2026),
+          ),
+      });
+      await t.pumpAndSettle();
+      expect(find.text('Reprendre l’épisode 52'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'une œuvre liée reprend le titre corrigé et Échap revient au film',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1240, 1200));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      const film = Anime(
+        id: 'anilist:1',
+        canonicalTitle: 'Voyage',
+        kind: 'movie',
+        status: 'finished',
+        episodes: [_episode],
+      );
+      const link = AnimeCard(
+        id: 'a',
+        canonicalTitle: 'Islands',
+        kind: 'tv',
+        status: 'releasing',
+      );
+      const corrected = AnimeCard(
+        id: 'a',
+        canonicalTitle: 'Islands',
+        titleFr: 'Mes îles',
+        kind: 'tv',
+        status: 'releasing',
+      );
+      when(() => catalog.getAnime(film.id))
+          .thenAnswer((_) async => const Result.ok(film));
+      when(() => catalog.getAnime('a'))
+          .thenAnswer((_) async => const Result.ok(_series));
+      final router = GoRouter(
+        initialLocation: '/catalog/${film.id}',
+        routes: [
+          GoRoute(
+            path: '/catalog/:id',
+            builder: (_, state) => Scaffold(
+              body: CatalogScreen(
+                animeId: state.pathParameters['id']!,
+                initialCard: state.extra as AnimeCard?,
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await t.pumpWidget(
+        app(
+          MaterialApp.router(theme: AppTheme.dark(), routerConfig: router),
+          cache: corrected,
+          extra: [
+            cachedCardProvider(film.id).overrideWith((_) => Stream.value(null)),
+            animeStateProvider(film.id).overrideWith((_) => Stream.value(null)),
+            animeEpisodeProgressProvider(film.id)
+                .overrideWith((_) => Stream.value({})),
+            relatedProvider(film.id).overrideWith((_) async => [link]),
+          ],
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Dans le même univers'), findsOneWidget);
+      expect(find.text('Mes îles'), findsOneWidget);
+      await t.tap(find.text('Mes îles'));
+      await t.pumpAndSettle();
+      expect(
+        t
+            .widget<CatalogScreen>(find.byType(CatalogScreen))
+            .initialCard
+            ?.titleFr,
+        'Mes îles',
+      );
+      expect(find.byType(EpisodeTile), findsWidgets);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Lire le film'), findsOneWidget);
+    },
+  );
+
+  testWidgets('fiche film, durée, crédits et action de lecture dédiée', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(1240, 1200));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    const film = Anime(
+      id: 'a',
+      canonicalTitle: 'Voyage',
+      kind: 'movie',
+      status: 'finished',
+      titleNative: '旅',
+      episodeRunTime: [107],
+      studios: ['Studio Est'],
+      createdBy: ['A. Martin'],
+      episodes: [_episode],
+    );
+    when(() => catalog.getAnime('a'))
+        .thenAnswer((_) async => const Result.ok(film));
+    await t.pumpWidget(app(const CatalogScreen(animeId: 'a')));
+    await t.pumpAndSettle();
+    for (final text in [
+      'Lire le film',
+      'À propos du film',
+      '1 h 47',
+      'A. Martin',
+      '旅',
+    ]) {
+      expect(find.text(text), findsOneWidget);
+    }
+    expect(find.byType(EpisodeTile), findsNothing);
+    await t.binding.setSurfaceSize(const Size(320, 640));
+    await t.pumpWidget(app(const CatalogScreen(animeId: 'a'), scale: 2));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
     'la fiche résout les tuiles sans survol et permet de relancer une panne',
     (t) async {
       await t.binding.setSurfaceSize(const Size(1240, 1200));

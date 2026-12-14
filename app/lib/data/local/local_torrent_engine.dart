@@ -63,6 +63,7 @@ class LocalTorrentEngine {
     int? season,
     int? episode,
     int? absolute,
+    int? seasonStart,
     int? fileIndex,
   }) async {
     if (!magnet.startsWith('magnet:?') || magnet.length > 8192) {
@@ -73,6 +74,7 @@ class LocalTorrentEngine {
       if (episode != null) 'episode': episode,
       if (absolute != null) 'absolute': absolute,
       if (fileIndex != null) 'fileIndex': fileIndex,
+      if (seasonStart != null) 'seasonStart': seasonStart,
     };
     final request = jsonEncode({
       'magnet': magnet,
@@ -91,7 +93,8 @@ class LocalTorrentEngine {
       // L'ordre et les emplacements vides font partie du contrat HMAC.
       final signedTarget = target.isEmpty
           ? magnet
-          : '$magnet|${season ?? ''}|${episode ?? ''}|${absolute ?? ''}|${fileIndex ?? ''}';
+          : '$magnet|${season ?? ''}|${episode ?? ''}|${absolute ?? ''}|${fileIndex ?? ''}'
+                '${seasonStart == null ? '' : '|$seasonStart'}';
       final response = await _http.post<Map<String, dynamic>>(
         baseUrl,
         data: request,
