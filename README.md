@@ -1,309 +1,50 @@
-# Nyanim Autonome
+<p align="center">
+  <img src="app/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png" width="96" alt="">
+</p>
+<h1 align="center">Nyanim</h1>
+<p align="center">Des animés et des films d’animation en VOSTFR ou en VF.<br>Ta bibliothèque et tes reprises restent sur ton appareil, sans compte.</p>
+<p align="center">
+  <a href="#installer-nyanim-sur-mac">Installer sur Mac</a> ·
+  <a href="https://github.com/wakuro/Nyanim/actions/workflows/build-macos.yml">Builds macOS</a> ·
+  <a href="app/README.md#mise-en-route">Compiler l’application</a>
+</p>
 
-Le [client Flutter](app/README.md) fonctionne en invité. Sur macOS et Windows,
-la lecture est locale. La synchronisation du compte nécessite une API configurée
-à la compilation avec `--dart-define=API_BASE_URL=https://api.example.org`.
-
-Sur GitHub, chaque envoi sur `main` déclenche le build de test Apple Silicon.
-L’archive `Nyanim-<version>-autonome-macOS.zip` est disponible dans les
-artefacts du workflow **Build macOS** lorsque la compilation réussit.
+![Accueil de Nyanim avec le film No Game No Life Zero](docs/images/accueil.jpg)
 
-```
-Nyanim-public/
-├── contracts/   ← frontière serveur ⟷ application (OpenAPI + protocole)
-├── docs/        ← architecture, montée en charge, ingestion, guide admin
-├── server/      ← FastAPI · PostgreSQL · Redis · PgBouncer · arq
-└── app/         ← clients Flutter (macOS, Windows, iOS, Android)
-```
+## Qu’est-ce que je regarde ce soir ?
 
----
+Tu as vu les huit épisodes disponibles d’une saison qui en comptera douze ? La série quitte l’accueil. Elle revient dans **À suivre** dès que le neuvième est disponible en VOSTFR. Tu peux toujours la retrouver dans ta bibliothèque.
 
-## Développement local
+Pour découvrir les sorties de la semaine, **Derniers épisodes sortis** regroupe les publications VOSTFR de Tsundere-Raws. Une série y apparaît une seule fois, même si l’épisode existe en plusieurs qualités.
 
-Prérequis : Python 3.11 ou plus récent, `uv`, OpenSSL et Docker Compose.
+## Reprendre un épisode
 
-```bash
-cp .env.example .env
-make install && make keys
-make up && make migrate && make dev
-```
+La fiche indique où tu t’es arrêté et les versions disponibles pour chaque épisode. Nyanim commence à chercher les sources dès l’ouverture de la fiche. Tu peux choisir la VF par défaut ou changer de version en cours de lecture sans perdre ta place.
 
-L'API écoute sur `http://localhost:8000`, la documentation interactive sur
-`/docs`. Cette voie est pour développer sur le code — pour l'installation
-réelle sur ton NAS, va directement à la section suivante.
+![Fiche de Frieren avec reprise du deuxième épisode à 9 min 32 s et choix des sources par épisode](docs/images/fiche.jpg)
 
-Lance `make lint` et `make test-unit` pour les vérifications serveur sans
-base de données. Pour toute la suite, configure `TEST_DATABASE_URL` et
-`TEST_REDIS_URL` vers des bases réservées aux tests : les fixtures effacent
-leur contenu. Avec la pile de développement ci-dessus :
+## Ma bibliothèque
 
-```bash
-docker compose -f server/docker-compose.dev.yml exec postgres createdb -U anima anima_test
-TEST_DATABASE_URL=postgresql+asyncpg://anima:anima@localhost:5432/anima_test \
-TEST_REDIS_URL=redis://localhost:6379/15 make test
-```
+Garde les films à voir pour plus tard, filtre tes favoris ou retrouve une série en cours. Sous chaque affiche, la barre indique ta progression dans la saison. Tu peux aussi corriger un titre, changer une affiche ou choisir un autre fond depuis la fiche.
 
-Pour le client, voir la [mise en route Flutter](app/README.md#mise-en-route).
+![Bibliothèque de Nyanim avec les filtres séries, films et favoris et la progression sous les affiches](docs/images/bibliotheque.jpg)
 
----
+## Installer Nyanim sur Mac
 
-## Installer sur ton NAS
+La version de test fonctionne sur **Mac Apple Silicon, à partir de macOS 12**.
 
-Huit services (API, base, cache, deux workers, supervision) démarrés par une
-seule commande. Le HTTPS est géré par **Nginx Proxy Manager**, comme le reste
-de tes services déjà en place — Nyanim ne réintroduit pas son propre reverse
-proxy.
+1. Ouvre les [builds macOS](https://github.com/wakuro/Nyanim/actions/workflows/build-macos.yml?query=branch%3Amain+status%3Asuccess) et sélectionne la dernière compilation réussie.
+2. Dans **Artifacts**, télécharge `Nyanim-<version>-macOS.zip`. GitHub demande une connexion pour télécharger les archives de test.
+3. Décompresse l’archive et glisse **Nyanim.app** dans **Applications**. Si macOS bloque l’ouverture, consulte le [guide d’Apple](https://support.apple.com/fr-fr/102445).
 
-### 0. Prérequis
+Au premier lancement, le profil invité est prêt. Nyaa.si et le moteur de lecture sont inclus. Une connexion Internet est nécessaire pour découvrir les titres et lancer une vidéo. La lecture locale utilise le réseau pair à pair et peut partager des données avec d’autres utilisateurs.
 
-- Docker + le plugin Compose (`docker compose version` doit répondre).
-- Nginx Proxy Manager déjà installé et son couple de ports 80/443 déjà
-  redirigé depuis ta box.
-- Un nom de domaine qui pointe vers ton NAS. Avec DuckDNS (gratuit) : crée un
-  sous-domaine sur [duckdns.org](https://www.duckdns.org) (par exemple
-  `<ton-sous-domaine>.duckdns.org`) et configure sa mise à jour automatique —
-  beaucoup de NAS savent parler DuckDNS nativement (Synology : *Panneau de
-  configuration → Accès externe → DDNS*), sinon un conteneur suffit :
-  ```bash
-  docker run -d --name duckdns --restart unless-stopped \
-    -e SUBDOMAINS="$DUCKDNS_SUBDOMAIN" -e TOKEN="$DUCKDNS_TOKEN" \
-    linuxserver/duckdns
-  ```
+## Autres plateformes et documentation
 
-### 1. Cloner le dépôt
+Le client Windows prend aussi en charge la lecture locale. Sur Android et iOS, la lecture passe actuellement par une API personnelle compatible. Tu peux en ajouter plusieurs dans les réglages.
 
-Copie l’URL HTTPS du dépôt dans le menu **Code**.
+- [Compiler le client Flutter et lancer les tests](app/README.md#mise-en-route)
+- [Héberger une API personnelle ou synchroniser le suivi entre appareils](SERVER.md)
+- [Administrer le serveur](docs/ADMIN_GUIDE.md) et [comprendre la synchronisation](contracts/sync-protocol.md)
 
-```bash
-git clone <url-du-depot> Nyanim-public
-cd Nyanim-public
-```
-
-### 2. Configurer
-
-```bash
-cp .env.example .env
-```
-
-Édite `.env` — au minimum `POSTGRES_PASSWORD` : un mot de passe fort et
-unique, jamais la valeur d'exemple.
-
-Deux variables commandent la lecture vidéo :
-
-| Variable | Rôle |
-| --- | --- |
-| `STREAMER_SECRET` | Signe les URL de lecture. **Obligatoire** : sans elle, la passerelle relaierait n'importe quel torrent pour qui devine un `info_hash`. `openssl rand -hex 32` fait l'affaire. |
-| `STREAMER_PUBLIC_URL` | L'adresse par laquelle le **lecteur** joint la passerelle, ex. `https://stream.mondomaine.tld`. C'est le client qui télécharge la vidéo, pas l'API : l'adresse interne du réseau Docker ne lui est pas joignable. |
-
-`STREAMER_PUBLIC_URL` suppose une entrée dédiée dans Nginx Proxy Manager,
-pointant vers le port `8002` du conteneur `streamer`. Comme pour l'API, seuls
-80/443 doivent être redirigés depuis la box.
-
-> Pourquoi une passerelle plutôt qu'un moteur torrent dans l'application :
-> mpv, qui fait la lecture, ne sait pas résoudre un lien `magnet:`. Le NAS
-> rejoint l'essaim et sert le fichier en HTTP. Aucun transcodage — mpv lit
-> nativement le MKV, le H.264 et le HEVC ; convertir brûlerait le processeur
-> pour rien.
-
-### 3. Générer les clés JWT
-
-```bash
-make keys
-```
-
-Écrit `server/secrets/jwt_private.pem` et `jwt_public.pem` — jamais
-versionnés (`.gitignore` les exclut), à sauvegarder ailleurs : les perdre
-déconnecte tous les appareils déjà authentifiés.
-
-### 4. Démarrer
-
-```bash
-make deploy
-```
-
-Construit les images puis lance la pile. Ordre automatique, sans étape
-manuelle : `postgres` → `migrate` (applique le schéma, puis s'arrête) →
-`api` + les deux workers. Le conteneur `api` publie le port `8000` sur le
-NAS — c'est ce port que NPM va relayer, à l'étape suivante.
-
-### 5. Brancher Nginx Proxy Manager
-
-Dans NPM, *Proxy Hosts → Add Proxy Host* :
-
-| Champ | Valeur |
-|---|---|
-| Domain Names | ton domaine (ex. `api.example.org`) |
-| Scheme | `http` |
-| Forward Hostname / IP | l'IP du NAS sur le réseau local |
-| Forward Port | `8000` |
-| **Websockets Support** | **activé** — indispensable, `/ws/sync` en dépend |
-
-Onglet *SSL* : demande un nouveau certificat Let's Encrypt, active *Force
-SSL*. NPM renouvellera seul.
-
-> Si NPM tourne lui-même en conteneur Docker sur ce NAS, une variante plus
-> isolée est possible : attacher le conteneur `api` au réseau Docker de NPM
-> et utiliser `api` comme *Forward Hostname* au lieu de l'IP du NAS — le
-> trafic ne sort alors jamais du réseau Docker interne. Optionnel, l'IP du
-> NAS fonctionne tout aussi bien.
-
-### 6. Devenir administrateur
-
-Crée un compte normalement depuis l'application, puis promeus-le en une
-commande :
-
-```bash
-make promote-admin email=toi@exemple.com
-```
-
-Le panel d'administration (gestion des flux, voir
-[`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)) devient accessible avec ce
-compte.
-
----
-
-## Mettre à jour
-
-```bash
-make update
-```
-
-Une seule commande : récupère le code, reconstruit les images, redémarre.
-**Les migrations s'appliquent toutes seules** — `migrate` fait partie du
-démarrage normal de la pile, `api` et les workers attendent qu'il ait fini
-avant de repartir. Aucune étape à retenir, aucun risque d'oublier une
-migration après un `git pull`.
-
----
-
-## Comment les applications se connectent
-
-Aucune configuration à faire, sur aucun appareil : l'adresse du serveur est
-codée dans l'app (`app/lib/core/config/app_config.dart`), pas demandée à
-l'ouverture. Une compilation de release pointe directement sur ton domaine
-sans rien à saisir ; changer de domaine se modifie à cet unique endroit (et
-se répercute côté serveur dans la configuration du *Proxy Host* NPM).
-
-Une fois qu'un compte existe, tout le reste suit le protocole de
-synchronisation déjà en place
-([`contracts/sync-protocol.md`](contracts/sync-protocol.md)) : se connecter
-avec le même compte sur un second appareil suffit à tout retrouver — état de
-lecture, préférences, temps de visionnage — sans étape d'appairage
-supplémentaire. Un nouvel appareil, c'est une connexion, pas une
-configuration.
-
----
-
-## Ce que fait le système
-
-**Synchronisation multi-appareils.** Pause à 12 min 34 s sur iPhone dans le
-métro, reprise sur macOS : rien n'est perdu, même si deux appareils ont écrit
-en parallèle hors-ligne. Arbitrage Last-Write-Wins dans Postgres, poussé par
-WebSocket, rattrapable par delta-pull.
-
-**Regroupement du catalogue.** Le flux de référence publie 75 fichiers pour
-35 épisodes et 32 œuvres — un même épisode existe en 1080p/720p, VOSTFR/MULTi,
-x264/H.265/AV1. L'utilisateur voit **une fiche par anime**, avec une source
-choisie pour lui ; les autres versions n'apparaissent qu'au sélecteur du
-lecteur.
-
-**Sélection de source adaptée au P2P.** Le défaut n'est pas la meilleure
-qualité mais le meilleur compromis qualité × santé du swarm : une release AV1
-à 26 pairs se lit moins bien qu'une x264 à 82.
-
-**Enrichissement TMDB intégral (FR natif, HD, logos, notes).** Chaque anime
-est hydraté via `api.themoviedb.org/3` avec `language=fr-FR` — pas de
-traduction automatique : `overview` FR natif, repli `translations[en]` uniquement
-« sauf si vraiment y'a pas de FR ». Images en `original` (cover `w342`→`original`,
-banner `w780`→`original`, profils `w185`→`original`), logos via
-`append_to_response=images` + `include_image_language=en,ja` tri `vote_average`
-→ `logo_image_url`. Toute métadonnée utile est stockée même si pas encore
-affichée : `tagline`, `homepage`, `vote_count`, `popularity`,
-`origin_country`, `languages`, `episode_run_time`, `number_of_episodes/seasons`,
-`in_production`, `networks`, `created_by`, `type`, `last_air_date`,
-`origin/created_by` + `synopsis_fr/synopsis_en` (API renvoie `synopsis_fr or synopsis_en`).
-Le Top 10 « en ce moment » reste **AniList `trending` (`POPULARITY_DESC`)** en
-filet quand le catalogue est vide — TMDB fait le catalogue, AniList le palmarès.
-
-**Épisodes TMDB + recomplétion à la demande.** Au-delà des releases Nyaa
-(`NyaaScrapeClient` + RSS, backfill 5 pages/query + nightly 02h00 40 pages,
-idempotent `info_hash`), chaque saison TMDB est fetchée (`/tv/{id}/season/{n}`
-`language=fr-FR`) et chaque épisode upserté **même sans torrent** :
-`still_path` HD (`original`), `vote_average/vote_count`, `overview`/`overview_fr`,
-`air_date`, `runtime`. La fiche `GET /api/anime/{id}` inclut déjà ces épisodes ;
-si l'anime arrive avec 0 épisode et un `tmdb_id`, le `CatalogService`
-déclenche un `_hydrate_missing_episodes` best-effort (TMDB → DB → re-lecture) puis
-fallback Nyaa 2 pages — la fiche n'est plus « bide », même en plein backfill Nyaa
-(la cartographie historique Nyaa reste lente, l'hydratation TMDB est instantanée).
-Côté app `episode_tile` affiche le `still` prioritaire sur `thumbnail`,
-la note `★ x.x (n)`, la date `JJ/MM/AAAA` et le résumé de l'épisode en français
-(deux lignes, masqué si la traduction manque),
-le header fiche montre le `tagline` italic et les badges
-`tagline`/`vote_count`/`networks`/`number_of_episodes`. Cache drift
-`CachedAnimes` passé en `schemaVersion 5` (colonnes `tagline`/`homepage`…
-`still_image_url`…) — après pull, lancer
-`dart run build_runner build --delete-conflicting-outputs` côté Mac.
-
----
-
-## Documentation
-
-| Document | Pour qui |
-|---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | vue d'ensemble et décisions |
-| [`docs/SCALING.md`](docs/SCALING.md) | PgBouncer, budget de connexions, quoi surveiller |
-| [`docs/INGESTION.md`](docs/INGESTION.md) | parsing, rapprochement, dédoublonnage |
-| [`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md) | **gérer les flux sans rien connaître aux bases de données** |
-| [`contracts/sync-protocol.md`](contracts/sync-protocol.md) | intégrer un client |
-| [`app/README.md`](app/README.md) | architecture du client Flutter |
-| [`app/DESIGN.md`](app/DESIGN.md) | **système de design** : palette, claymorphisme, profondeur |
-
----
-
-## Commandes
-
-```bash
-make help
-```
-
-| | |
-|---|---|
-| `make test` | toute la suite |
-| `make test-unit` | unitaires seuls (aucune base requise) |
-| `make lint` | ruff + mypy strict |
-| `make openapi` | régénère `contracts/openapi.json` |
-| `make prod-config` | valide `docker-compose.prod.yml` |
-| `make deploy` | premier déploiement sur le NAS |
-| `make update` | met à jour une installation existante |
-| `make prod-logs` | suit les journaux de la pile en production |
-| `make promote-admin email=…` | donne le rôle admin à un compte |
-
----
-
-## Supervision
-
-Grafana et Prometheus ne sont **jamais exposés publiquement** — ils ne sont
-pas branchés dans NPM, c'est délibéré : ce sont des tableaux de bord
-d'exploitation, pas une fonctionnalité pour les utilisateurs. Depuis le NAS
-lui-même, ou via un tunnel SSH :
-
-```bash
-ssh -L 3001:localhost:3001 -L 9090:localhost:9090 toi@ton-nas
-```
-
-Grafana sur `http://localhost:3001` (identifiant `admin`, mot de passe
-`GRAFANA_PASSWORD`), Prometheus sur `http://localhost:9090`. Le tableau de
-bord provisionné suit notamment `pgbouncer_pools_client_waiting_connections`
-— tant qu'elle reste à zéro, le pool de connexions n'est pas le facteur
-limitant (voir [`docs/SCALING.md`](docs/SCALING.md)).
-
----
-
-## Sauvegarde
-
-Toute la donnée qui compte tient dans un seul volume Docker :
-
-```bash
-docker run --rm -v anima_postgres_data:/data -v "$PWD":/backup alpine \
-  tar czf /backup/anima-backup-$(date +%Y%m%d).tar.gz -C /data .
-```
+Les fiches s’appuient sur [AniList](https://anilist.co/), [ani.zip](https://ani.zip/), [Fribb/anime-lists](https://github.com/Fribb/anime-lists), [TMDB](https://www.themoviedb.org/) et [TheTVDB](https://thetvdb.com/). Les visuels appartiennent à leurs ayants droit respectifs.

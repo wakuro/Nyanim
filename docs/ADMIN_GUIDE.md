@@ -228,10 +228,10 @@ Compose démarre leurs dépendances (PostgreSQL, PgBouncer, Redis et migrations)
 Le service `streamer` et son secret ne sont nécessaires qu’aux clients qui
 préparent leur lecture côté serveur, notamment les clients mobiles actuels.
 
-## Compiler la version autonome macOS
+## Compiler Nyanim pour macOS
 
 Le workflow **Build macOS** démarre sur `main` ou depuis **Actions → Run workflow**.
-Il produit `Nyanim Autonome.app` pour Apple Silicon, avec une signature ad hoc et
+Il produit `Nyanim.app` pour Apple Silicon, avec une signature ad hoc et
 le moteur WebTorrent. Aucune clé de distribution n’est nécessaire. Le canal
 de mise à jour automatique n’est pas configuré dans cette archive de test.
 

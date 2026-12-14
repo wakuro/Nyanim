@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   macos:
-    name: Nyanim Autonome.app (Apple Silicon)
+    name: Nyanim.app (Apple Silicon)
     runs-on: macos-15
     timeout-minutes: 85
     defaults:
@@ -121,12 +121,11 @@ jobs:
         run: |
           bundle=build/macos/Build/Products/Release/Nyanim.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$bundle/Contents/Info.plist")" = com.anima.anima.autonomous
-          mv "$bundle" "${bundle%/*}/Nyanim Autonome.app"
-          bundle="${bundle%/*}/Nyanim Autonome.app"
-          ditto -c -k --sequesterRsrc --keepParent "$bundle" "$RUNNER_TEMP/Nyanim-$VERSION-autonome-macOS.zip"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$bundle/Contents/Info.plist")" = Nyanim
+          ditto -c -k --sequesterRsrc --keepParent "$bundle" "$RUNNER_TEMP/Nyanim-$VERSION-macOS.zip"
       - name: Déposer l’archive macOS
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/Nyanim-${{ env.VERSION }}-autonome-macOS.zip
+          path: ${{ runner.temp }}/Nyanim-${{ env.VERSION }}-macOS.zip
           archive: false
           if-no-files-found: error
