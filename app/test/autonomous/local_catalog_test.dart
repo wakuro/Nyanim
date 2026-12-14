@@ -67,6 +67,12 @@ void main() {
     french = false;
     addTearDown(db.close);
     metadata = _Metadata();
+    when(() => metadata.isAnimation(any())).thenAnswer(
+      (inv) async => const [
+        'tmdb:movie:77',
+        'tmdb:tv:77',
+      ].contains(inv.positionalArguments.single),
+    );
     nyaa = _Nyaa();
     app = ProviderContainer(
       overrides: [
@@ -1232,6 +1238,7 @@ void main() {
           final Object data = switch (request.path) {
             '/api/search' => [
               {'title': 'Exemple', 'tmdb_id': 77, 'media_type': 'movie'},
+              {'title': 'Flame', 'tmdb_id': 60808, 'media_type': 'movie'},
             ],
             '/api/anime/import' => {
               'id': raw,
@@ -1252,6 +1259,7 @@ void main() {
     final hits = (await catalog.searchEverywhere('Exemple')).valueOrNull!;
     expect((await quick).valueOrNull!.single.id, 'anilist:1');
     expect(hits.singleWhere((h) => h.tmdbId == 77).animeId, isNull);
+    expect(hits.where((h) => h.tmdbId == 60808), isEmpty);
     expect(paths, ['/api/search']);
     final card = (await catalog.importAnime(
       77,
@@ -1599,6 +1607,9 @@ void main() {
               'kind': 'tv',
               'status': 'finished',
               'cover_image_url': '/media/cover',
+              'genres': [
+                {'slug': 'animation', 'name_fr': 'Animation'},
+              ],
               'episodes': [
                 {'id': ep, 'season_number': 1, 'episode_number': 1},
               ],

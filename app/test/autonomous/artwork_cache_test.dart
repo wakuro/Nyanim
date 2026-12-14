@@ -90,6 +90,7 @@ void main() {
                     'type': 'TV',
                     'anilist_id': mismatched ? 2 : 1,
                     'themoviedb_id': 77,
+                    'imdb_id': 'tt1234567',
                   },
                   'episodes': {
                     '1': missingNumber
@@ -100,7 +101,10 @@ void main() {
                     '2': {'seasonNumber': 2, 'episodeNumber': 2},
                   },
                 }
+              : r.uri.host == 'raw.githubusercontent.com'
+              ? '[]'
               : '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org$canonical">
+      <script type="application/ld+json">{"@type":"TVSeries","genre":["Animation"],"sameAs":["https://www.imdb.com/title/tt1234567"]}</script>
       <meta property="og:title" content="Titre français">
       ${path == '/tv/77/season/2' ? '<div class="card" data-url="/tv/77/season/2/episode/1"><h3><a>Ryomen Sukuna</a></h3><div class="overview"><p>Le combat commence.</p></div><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/clip.jpg"></div>' : ''}
       ${logo && path.endsWith('/logos') ? '<li data-image-kind="title_logo" data-language="fr" data-image-url="$_cdn/logo.png"></li>' : ''}

@@ -162,7 +162,7 @@ typedef _Gallery = ({
   String? synopsis,
   bool french,
   List<_Visual> images,
-  String? alternative,
+  List<String> alternatives,
 });
 final _tmdbFile = RegExp(
   r'^https://image\.tmdb\.org/t/p/original/[\w-]+\.(?:jpg|jpeg|png|webp)$',
@@ -170,6 +170,15 @@ final _tmdbFile = RegExp(
 
 String? _language(String? value) =>
     value?.toLowerCase().split(RegExp('[-_]')).first;
+
+const _latin = ['en', 'es', 'pt', 'it', 'de', 'nl', 'pl', 'tr'];
+int _logoLanguage(String? language) => language == 'fr'
+    ? 3
+    : _latin.contains(language)
+    ? 2
+    : language == 'ja'
+    ? 1
+    : 0;
 
 // Analyse HTML hors de l’isolate graphique, sans capturer le client réseau.
 Future<_Gallery> _gallery(String source, String path, int? season) =>
@@ -219,9 +228,9 @@ Future<_Gallery> _gallery(String source, String path, int? season) =>
         synopsis: _description(meta('description')),
         french: _fr(doc),
         images: images,
-        alternative: const ['en', 'ja']
+        alternatives: const [..._latin, 'ja']
             .where((lang) => doc.getElementById('image_language_$lang') != null)
-            .firstOrNull,
+            .toList(),
       );
     });
 
@@ -231,8 +240,9 @@ extension _ArtworkLookup on MetadataClient {
     String type,
     int number,
     _SeasonLink? link,
-    int target,
-  ) async {
+    int target, {
+    required bool grouped,
+  }) async {
     final map = body?['mappings'] as _Json? ?? const {};
     final rows = body?['episodes'];
     final episodes = rows is _Json
@@ -255,7 +265,12 @@ extension _ArtworkLookup on MetadataClient {
       for (final row in source.whereType<_Json>()) {
         final url = _tvdb(row['url']);
         if (url == null || !_sameShow(row, map)) continue;
-        final owner = RegExp(r'/v4/(series|movies?)/(\d+)/').firstMatch(url);
+        final owner = RegExp(r'/(series|movies?)/(\d+)/').firstMatch(url);
+        // Les films classés en spéciaux héritent parfois de toutes les
+        // images de la série mère, y compris les anciennes URL sans /v4/.
+        if (type == 'movie' && (owner == null || map['thetvdb_id'] == null)) {
+          continue;
+        }
         if (owner != null &&
             ((owner[1] == 'series') != (type == 'tv') ||
                 (map['thetvdb_id'] != null &&
@@ -266,11 +281,15 @@ extension _ArtworkLookup on MetadataClient {
           continue;
         }
         final kind = switch (row['coverType']) {
-          'Clearlogo' => 'logo',
+          'Clearlogo' when owner != null && url.contains('/clearlogo/') =>
+            'logo',
           'Fanart' => 'backdrop',
           'Poster' => 'poster',
           _ => 'other',
         };
+        if (grouped && kind == 'poster' && row['seasonNumber'] == null) {
+          continue;
+        }
         images.add(
           _Visual(
             kind,
@@ -306,24 +325,24 @@ extension _ArtworkLookup on MetadataClient {
     }
 
     var main = number > 0 ? await load('$base/images/backdrops') : null;
+    var alternatives = const <String>[];
     // Une panne de réseau est locale à la galerie. En revanche, ne pas
     // poursuivre si l’identité de la fiche ou la redirection est incohérente.
     if (number > 0 && !invalidPage) {
       final posterRoot = season == null ? base : '$base/season/$season';
       final paths = ['$posterRoot/images/posters', '$base/images/logos'];
-      final galleries = await Future.wait(paths.map((path) => load(path)));
+      final galleries = await Future.wait([
+        if (!grouped) load(paths.first) else Future<_Gallery?>.value(),
+        load(paths.last),
+      ]);
       main ??= galleries.last ?? (season == null ? galleries.first : null);
       // TMDB filtre parfois la galerie par langue côté serveur.
-      if (galleries.first?.alternative case final lang?) {
+      if (galleries.first?.alternatives.firstOrNull case final lang?) {
         if (!images.any((i) => i.kind == 'poster' && i.detailed(target))) {
           await load(paths.first, language: lang);
         }
       }
-      if (galleries.last?.alternative case final lang?) {
-        if (!images.any((i) => i.kind == 'logo')) {
-          await load(paths.last, language: lang);
-        }
-      }
+      alternatives = galleries.last?.alternatives ?? const [];
     }
     _Visual? poster, banner;
     for (final i in images) {
@@ -333,12 +352,37 @@ extension _ArtworkLookup on MetadataClient {
       if (i.kind == 'poster' && i.betterPoster(poster, target)) poster = i;
       if (i.kind == 'backdrop' && i.betterBanner(banner)) banner = i;
     }
-    final logo = await _bestLogo(
-      _dio,
-      images,
-      excluded,
-      () => incomplete = true,
-    );
+    // Une variante internationale peut être masquée par le filtre de langue
+    // de TMDB. Si le fichier est illisible, essayer la langue suivante.
+    String? logo;
+    final logos = images.where((i) => i.kind == 'logo');
+    for (final priority in [3, 2, 1, 0]) {
+      final local = logos.where((i) => _logoLanguage(i.language) == priority);
+      logo = await _bestLogo(
+        _dio,
+        local.toList(),
+        excluded,
+        () => incomplete = true,
+      );
+      if (logo != null) break;
+      for (final lang
+          in alternatives.where((l) => _logoLanguage(l) == priority).take(2)) {
+        if (local.any((i) => i.language == lang)) continue;
+        final page = await load('$base/images/logos', language: lang);
+        if (page == null) continue;
+        excluded.addAll(
+          page.images.where((i) => i.kind != 'logo').map((i) => i.url),
+        );
+        logo = await _bestLogo(
+          _dio,
+          page.images.where((i) => i.language == lang).toList(),
+          excluded,
+          () => incomplete = true,
+        );
+        if (logo != null) break;
+      }
+      if (logo != null) break;
+    }
     return PublicArtwork(
       title: main?.title ?? _text(body?['titles']?['fr']),
       synopsis: main?.synopsis,

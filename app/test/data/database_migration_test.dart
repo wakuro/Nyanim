@@ -1,13 +1,229 @@
 import 'dart:io';
 import 'dart:convert';
 
+import 'package:anima/data/local/daos/catalog_cache_dao.dart';
 import 'package:anima/data/local/database.dart';
+import 'package:anima/data/sources/local_edits.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _Edits extends Fake with LocalEdits {
+  _Edits(this.cache);
+
+  @override
+  final CatalogCacheDao cache;
+  @override
+  String get profileKey => 'mon profil';
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  group('v13 → v14', () {
+    const film = 'anilist:21875';
+    const tmdb = 'tmdb:movie:445030';
+    const title = 'No Game No Life Zero';
+    const flame = 'https://image.tmdb.org/t/p/original/flame.jpg';
+    const cover =
+        'https://s4.anilist.co/file/anilistcdn/media/anime/cover/21875.jpg';
+    const banner =
+        'https://s4.anilist.co/file/anilistcdn/media/anime/banner/21875.jpg';
+    late AppDatabase old;
+    late File file;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      final dir = await Directory.systemTemp.createTemp('nyanim-v13-');
+      addTearDown(() => dir.delete(recursive: true));
+      file = File('${dir.path}/old.db');
+      old = AppDatabase.forTesting(NativeDatabase(file));
+      addTearDown(old.close);
+      await old.customStatement(
+        '''INSERT INTO cached_animes
+        (id,canonical_title,title_romaji,title_fr,synopsis,synopsis_fr,cover_image_url,
+         banner_image_url,uhd_banner_url,banner_pixels,logo_image_url,artwork_at,episode_count)
+        VALUES ('$film','$title','$title','Flame','Original','Résumé de Flame','$flame',
+                '$flame','$flame',8294400,'logo',123,1),
+               ('$tmdb','Flame','$title','Flame','Original','Résumé de Flame','$cover',
+                '$banner',NULL,NULL,'logo',123,1),
+               ('api:a:local','Local',NULL,'Privé',NULL,NULL,NULL,NULL,NULL,NULL,'logo',123,0)''',
+      );
+      await old.customStatement(
+        '''INSERT INTO cached_episodes
+        (id,anime_id,season_number,episode_number,title,title_fr,overview_fr,
+         still_image_url,thumbnail_url,duration_seconds) VALUES
+        ('$film:s1:e1','$film',1,1,'Début','Flame','Résumé de Flame','$flame','$flame',6400),
+        ('opaque','$tmdb',1,1,'Flame','Flame','Résumé de Flame','$flame',NULL,6400)''',
+      );
+    });
+
+    Future<AppDatabase> upgrade() async {
+      await old.customStatement('PRAGMA user_version=13');
+      await old.close();
+      final db = AppDatabase.forTesting(
+        NativeDatabase(file),
+        profileKey: 'mon profil',
+      );
+      addTearDown(db.close);
+      return db;
+    }
+
+    test('retire les enrichissements erronés sans perdre la bibliothèque ni la reprise', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('edits:autre:anime:$film', '{"title":"Flame"}');
+      await prefs.setString('edits:mon%20profil:episode:opaque', 'illisible');
+      await old.customStatement(
+        "INSERT INTO anime_states(anime_id,status,updated_at) VALUES ('$film','watching',123)",
+      );
+      await old.customStatement(
+        "INSERT INTO episode_progress_table(episode_id,anime_id,progress_seconds,updated_at) VALUES ('$film:s1:e1','$film',754,123)",
+      );
+      final db = await upgrade();
+      final cache = CatalogCacheDao(db, french: () => true);
+      final library = await cache.watchLibraryCards().first;
+      expect(library[film]?.displayTitle, title);
+      final resume = (await cache.watchContinueWatching().first).single;
+      expect(resume.progressSeconds, 754);
+      expect(resume.durationSeconds, 6400);
+      expect(resume.episodeTitle, 'Début');
+      expect(resume.thumbnailUrl, isNull);
+      expect(resume.bannerImageUrl, isNull);
+      expect(resume.coverImageUrl, isNull);
+      for (final id in [film, tmdb]) {
+        final anime = (await cache.getAnime(id))!;
+        expect(anime.canonicalTitle, title);
+        expect(anime.titleFr, isNull);
+        expect(anime.synopsis, 'Original');
+        expect(anime.logoImageUrl, isNull);
+        expect(anime.episodes.single.titleFr, isNull);
+        expect(anime.episodes.single.overviewFr, isNull);
+        expect(anime.episodes.single.stillImageUrl, isNull);
+        final row = await db.managers.cachedAnimes
+            .filter((a) => a.id(id))
+            .getSingle();
+        expect(row.artworkAt, isNull);
+        expect(row.logoImageUrl, isNull);
+        expect(row.uhdBannerUrl, isNull);
+        expect(row.bannerPixels, isNull);
+      }
+      final portable = (await cache.getAnime(tmdb))!;
+      expect(portable.coverImageUrl, cover);
+      expect(portable.bannerImageUrl, banner);
+      expect(portable.episodes.single.title, isNull);
+      expect((await cache.getCard('api:a:local'))?.titleFr, 'Privé');
+      expect(
+        (await db.customSelect('PRAGMA user_version').getSingle()).read<int>(
+          'user_version',
+        ),
+        14,
+      );
+    });
+
+    test('préserve les choix du profil et assainit les originaux avant restauration', () async {
+      final edits = _Edits(old.catalogCacheDao);
+      await edits.setAnimeOverride(
+        film,
+        title: 'Mon film',
+        synopsis: 'Mon résumé',
+        coverPath: 'affiche',
+        bannerPath: 'fond',
+        logoPath: 'logo choisi',
+      );
+      await edits.setAnimeOverride(tmdb, coverPath: 'autre affiche');
+      await edits.setEpisodeOverride(
+        'opaque',
+        animeId: tmdb,
+        title: 'Mon épisode',
+        synopsis: 'Mon texte',
+        stillPath: 'capture',
+        durationMinutes: 45,
+      );
+      final db = await upgrade();
+      final cache = CatalogCacheDao(db, french: () => true);
+      final repo = _Edits(cache);
+      final card = (await cache.getCard(film))!;
+      expect(card.displayTitle, 'Mon film');
+      expect(card.synopsis, 'Mon résumé');
+      expect(card.coverImageUrl, 'affiche');
+      expect(card.bannerImageUrl, 'fond');
+      expect(card.logoImageUrl, 'logo choisi');
+      expect(card.bannerUhd, isFalse);
+      final ep = (await cache.getAnime(tmdb))!.episodes.single;
+      expect(ep.titleFr, 'Mon épisode');
+      expect(ep.overviewFr, 'Mon texte');
+      expect(ep.stillImageUrl, 'capture');
+      expect(
+        (await repo.getAnimeArtwork(film)).valueOrNull!.defaultBannerImageUrl,
+        isNull,
+      );
+      expect(
+        (await repo.getEpisodeArtwork('opaque'))
+            .valueOrNull!
+            .defaultStillImageUrl,
+        isNull,
+      );
+      expect(
+        (await repo.setAnimeOverride(film, reset: ['banner_image_url'])).isOk,
+        isTrue,
+      );
+      expect((await cache.getCard(film))?.bannerImageUrl, isNull);
+      expect((await cache.getCard(film))?.logoImageUrl, 'logo choisi');
+      expect((await repo.clearAnimeOverride(film)).isOk, isTrue);
+      expect((await repo.clearAnimeOverride(tmdb)).isOk, isTrue);
+      expect(
+        (await repo.clearEpisodeOverride('opaque', animeId: tmdb)).isOk,
+        isTrue,
+      );
+      final restored = (await db.managers.cachedAnimes
+          .filter((a) => a.id(film))
+          .getSingle());
+      expect(restored.canonicalTitle, title);
+      expect(restored.titleFr, isNull);
+      expect(restored.synopsis, 'Original');
+      expect(restored.synopsisFr, isNull);
+      expect(restored.coverImageUrl, isNull);
+      expect(restored.uhdBannerUrl, isNull);
+      expect(restored.bannerPixels, isNull);
+      expect(restored.logoImageUrl, isNull);
+      final portable = (await cache.getAnime(tmdb))!;
+      expect(portable.coverImageUrl, cover);
+      expect(portable.episodes.single.title, isNull);
+      expect(portable.episodes.single.titleFr, isNull);
+      expect(portable.episodes.single.overviewFr, isNull);
+      expect(portable.episodes.single.stillImageUrl, isNull);
+      expect(portable.episodes.single.durationSeconds, 6400);
+    });
+
+    test('invalide les références API publiques, garde Nyaa et les fiches privées', () async {
+      await old.customStatement(
+        "INSERT INTO source_aliases VALUES ('a','$tmdb:s1:e1','api:a:ep')",
+      );
+      for (final id in [film, tmdb, 'api:a:local']) {
+        for (final source in ['nyaa', 'a@https://instance']) {
+          await old.customStatement(
+            "INSERT INTO cached_versions(source,anime_id,episode_id,target,candidates,checked_at) VALUES ('$source','$id','ep','target','[]',123)",
+          );
+          await old.customStatement(
+            "INSERT INTO vostfr_proofs(source,anime_id,episode_id,checked_at) VALUES ('$source','$id','',123)",
+          );
+        }
+      }
+      final db = await upgrade();
+      expect(await db.select(db.sourceAliases).get(), isEmpty);
+      for (final table in ['cached_versions', 'vostfr_proofs']) {
+        final rows = await db
+            .customSelect("SELECT anime_id FROM $table WHERE source != 'nyaa'")
+            .get();
+        expect(rows.single.read<String>('anime_id'), 'api:a:local');
+        expect(
+          await db
+              .customSelect("SELECT * FROM $table WHERE source = 'nyaa'")
+              .get(),
+          hasLength(3),
+        );
+      }
+    });
+  });
   test(
     'v12 : distingue totaux connus, nombre diffusé et choix du profil',
     () async {

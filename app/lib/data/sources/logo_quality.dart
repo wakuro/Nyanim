@@ -8,7 +8,7 @@ Future<String?> _bestLogo(
   Set<String> excluded,
   void Function() onFailure,
 ) async {
-  int trust(_Visual i) => (i.language == 'fr' ? 45 : 0) + (i.tmdb ? 6 : 0);
+  int trust(_Visual i) => _logoLanguage(i.language) * 45 + (i.tmdb ? 6 : 0);
   final candidates =
       images
           .where((i) => i.kind == 'logo' && !excluded.contains(i.url))

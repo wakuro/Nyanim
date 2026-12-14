@@ -55,6 +55,11 @@ MetadataClient _client(Object Function(RequestOptions) respond) {
 }
 
 const _cdn = 'https://image.tmdb.org/t/p/original';
+const _tvPage =
+    '''<link rel="canonical" href="https://www.themoviedb.org/tv/77">
+<script type="application/ld+json">{"@type":"TVSeries","genre":["Animation"],"sameAs":["https://www.imdb.com/title/tt1234567"]}</script>''';
+const _movieData =
+    '''<script type="application/ld+json">{"@type":"Movie","genre":["Animation"],"sameAs":["https://www.imdb.com/title/tt0245429"]}</script>''';
 
 Future<Uint8List> _png(
   int width,
@@ -81,11 +86,101 @@ Future<Uint8List> _png(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  group('Identité TMDB', () {
+    const film = 'No Game No Life Zero';
+    const id = 'anilist:21875';
+    const episode = '$id:s1:e1';
+    const icon =
+        'https://artworks.thetvdb.com/banners/series/278155/icons/old.jpg';
+    final paths = <String>[];
+    var genre = 'Animation', imdb = 'tt5914996', year = '2017';
+    late MetadataClient client;
+    setUp(() async {
+      paths.clear();
+      genre = 'Animation';
+      imdb = 'tt5914996';
+      year = '2017';
+      final logo = await _png(400, 150);
+      client = _client((r) {
+        final path = r.uri.path;
+        paths.add(path);
+        if (r.uri.host == 'api.ani.zip') {
+          return {
+            'mappings': {
+              'anilist_id': 21875,
+              'type': 'MOVIE',
+              'themoviedb_id': '60808',
+              'imdb_id': 'tt5914996',
+              'thetvdb_id': 278155,
+            },
+            'titles': {'en': film},
+            'episodes': {
+              '1': {'airdate': '2017-07-15'},
+            },
+            'images': [
+              {'coverType': 'Clearlogo', 'url': icon},
+            ],
+          };
+        }
+        if (r.uri.host == 'raw.githubusercontent.com') {
+          return '[{"anilist_id":21875,"themoviedb_id":{"tv":60808}}]';
+        }
+        if (r.uri.host != 'www.themoviedb.org') return logo;
+        if (path == '/search/movie') {
+          expect(r.uri.queryParameters['query'], film);
+          return '<a href="/movie/1-wrong"></a><a href="/movie/445030?language=fr-FR"></a>';
+        }
+        final wrong = path.startsWith('/movie/60808');
+        return '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org$path">
+          <script type="application/ld+json">{"@type":"Movie","name":"${wrong ? 'Flame' : film}","genre":["${wrong ? 'Drame' : genre}"],"datePublished":"$year-07-15","sameAs":["https://www.imdb.com/title/${path == '/movie/1' ? 'tt1234567' : imdb}"]}</script>
+          <meta property="og:title" content="${wrong ? 'Flame' : film}">
+          ${path.endsWith('logos') ? '<li data-image-kind="title_logo" data-language="en-US" data-image-url="$_cdn/zero.png"></li>' : ''}''';
+      });
+    });
+    test(
+      'le film, ses visuels et la lecture utilisent la même fiche vérifiée',
+      () async {
+        final art = client.artwork(id, movie: true);
+        expect((await client.reference(episode))?.tmdb, 445030);
+        expect((await art)?.title, film);
+        expect((await art)?.logo, '$_cdn/zero.png');
+        expect(paths.where((p) => p == '/movie/445030'), hasLength(1));
+        expect(
+          paths.where((p) => p.contains('/images/')),
+          everyElement(startsWith('/movie/445030/')),
+        );
+        expect(paths, isNot(contains(Uri.parse(icon).path)));
+      },
+    );
+    for (final reason in ['genre', 'IMDb', 'année']) {
+      test(
+        'un homonyme avec un autre $reason ne fournit ni logo ni lecture',
+        () async {
+          if (reason == 'genre') genre = 'Drame';
+          if (reason == 'IMDb') imdb = 'tt1234567';
+          if (reason == 'année') year = '1975';
+          expect((await client.artwork(id, movie: true))?.logo, isNull);
+          expect(await client.reference(episode), isNull);
+          expect(paths.where((p) => p.contains('/images/')), isEmpty);
+        },
+      );
+    }
+    test('une clé historique ne transforme pas Flame en animé', () async {
+      await expectLater(
+        client.detail('tmdb:movie:60808'),
+        throwsFormatException,
+      );
+      expect(paths, contains('/movie/60808'));
+      expect(paths, isNot(contains('')));
+    });
+  });
   test(
     'la capture originale correspond au bon épisode et à la bonne saison',
     () async {
       final client = _client(
-        (r) => '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org/tv/77/season/2">
+        (r) => r.uri.path == '/tv/77'
+            ? _tvPage
+            : '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org/tv/77/season/2">
       <div class="card" data-url="/tv/77/season/2/episode/3"><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/ok.jpg"></div>
       <div class="card" data-url="/tv/77/season/1/episode/3"><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/no.jpg"></div>''',
       );
@@ -117,6 +212,7 @@ void main() {
                 for (final url in [
                   clip,
                   '$base/series/13/clearlogo/other.png',
+                  'https://artworks.thetvdb.com/banners/series/12/icons/image.jpg',
                   '$base/movies/12/clearlogo/film.png',
                   valid,
                 ])
@@ -125,6 +221,7 @@ void main() {
             };
           }
           if (r.uri.host == 'www.themoviedb.org') return '<html></html>';
+          if (r.uri.host == 'raw.githubusercontent.com') return '[]';
           requests.add(r.path);
           return png;
         });
@@ -148,16 +245,29 @@ void main() {
         }
         final path = r.uri.path;
         return '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org$path">
+          $_movieData
           <meta property="og:title" content="Voyage">
           ${switch (path.split('/').last) {
           'backdrops' => '<li data-image-kind="backdrop" data-image-width="1920" data-image-height="1080" data-image-url="$backdrop"></li>',
           'posters' => '<li data-image-kind="poster" data-image-width="1000" data-image-height="1500" data-image-url="$poster"></li>',
-          'logos' => files.keys.map((url) => '<li data-image-kind="title_logo" data-language="${url.endsWith('en.png') ? 'en-US' : 'fr-FR'}" data-image-url="$url" data-image-width="1000" data-image-height="500"></li>').join(),
+          'logos' => files.keys.map((url) => '<li data-image-kind="title_logo" data-language="${url.endsWith('en.png')
+              ? 'en-US'
+              : url.endsWith('ja.png')
+              ? 'ja-JP'
+              : 'fr-FR'}" data-image-url="$url" data-image-width="1000" data-image-height="500"></li>').join(),
           _ => '',
         }}''';
       });
     });
 
+    test('le logo latin passe avant un logo japonais plus grand', () async {
+      files['$_cdn/ja.png'] = await _png(1200, 500);
+      files['$_cdn/en.png'] = await _png(400, 180);
+      expect(
+        (await client.artwork('tmdb:movie:77', movie: true))?.logo,
+        '$_cdn/en.png',
+      );
+    });
     test('classe les fichiers réels et exclut le fond et l’affiche, même déclarés logos', () async {
       final good = await _png(600, 220);
       files.addAll({
@@ -204,6 +314,7 @@ void main() {
       final client = _client(
         (r) =>
             '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org${r.uri.path}">
+        $_movieData
         <li data-image-kind="poster" data-image-width="2000" data-image-height="3000" data-language="en-US" data-image-url="$_cdn/en.jpg"></li>
         <li data-image-kind="poster" data-image-width="750" data-image-height="1125" data-language="fr-FR" data-image-url="$_cdn/fr.jpg"></li>''',
       );
@@ -293,9 +404,16 @@ void main() {
   );
   test('la fiche TMDB conserve les coordonnées de référence des saisons et spéciaux', () async {
     final client = _client(
-      (r) => r.method == 'GET'
+      (r) => r.uri.path == '/tv/77'
+          ? _tvPage
+          : r.method == 'GET'
           ? {
-              'mappings': {'anilist_id': 1, 'themoviedb_id': 77, 'type': 'TV'},
+              'mappings': {
+                'anilist_id': 1,
+                'themoviedb_id': 77,
+                'type': 'TV',
+                'imdb_id': 'tt1234567',
+              },
               'episodes': {
                 '1': {'seasonNumber': 2, 'episodeNumber': 3},
                 '2': {'seasonNumber': 0, 'episodeNumber': 1},
@@ -316,12 +434,21 @@ void main() {
   });
   test('passerelle AniList vers API : respecte la saison et rejette une correspondance incertaine', () async {
     final client = _client(
-      (r) => {
-        'mappings': {'anilist_id': 1, 'themoviedb_id': '77', 'type': 'TV'},
-        'episodes': {
-          '1': {'seasonNumber': 2, 'episodeNumber': 3},
-        },
-      },
+      (r) => r.uri.path == '/tv/77'
+          ? _tvPage
+          : r.uri.host == 'raw.githubusercontent.com'
+          ? '[]'
+          : {
+              'mappings': {
+                'anilist_id': 1,
+                'themoviedb_id': '77',
+                'type': 'TV',
+                'imdb_id': 'tt1234567',
+              },
+              'episodes': {
+                '1': {'seasonNumber': 2, 'episodeNumber': 3},
+              },
+            },
     );
     expect(await client.reference('anilist:1:s1:e1'), (
       tmdb: 77,
@@ -660,37 +787,38 @@ void main() {
     },
   );
 
-  test(
-    'TMDB : vérifie la correspondance, conserve la clé de suivi historique',
-    () async {
-      final requests = <RequestOptions>[];
-      final client = _client((r) {
-        requests.add(r);
-        if (r.method == 'GET') {
-          return {
-            'mappings': {
-              'themoviedb_id': '129',
-              'anilist_id': 199,
-              'type': 'MOVIE',
-            },
-            'titles': {'fr': 'Le Voyage de Chihiro'},
-          };
-        }
+  test('TMDB : vérifie la correspondance, conserve la clé de suivi historique', () async {
+    final requests = <RequestOptions>[];
+    final client = _client((r) {
+      requests.add(r);
+      if (r.uri.path == '/movie/129') {
+        return '<link rel="canonical" href="https://www.themoviedb.org/movie/129">$_movieData';
+      }
+      if (r.method == 'GET') {
         return {
-          'data': {'Media': _movie},
+          'mappings': {
+            'themoviedb_id': '129',
+            'imdb_id': 'tt0245429',
+            'anilist_id': 199,
+            'type': 'MOVIE',
+          },
+          'titles': {'fr': 'Le Voyage de Chihiro'},
         };
-      });
-      final anime = await client.detail('tmdb:movie:129');
-      expect(requests.first.uri.host, 'api.ani.zip');
-      expect(requests.first.uri.queryParameters['themoviedb_id'], '129');
-      expect(requests.last.data['variables']['id'], 199);
-      expect(anime.id, 'tmdb:movie:129');
-      expect(anime.tmdbId, 129);
-      expect(anime.titleFr, 'Le Voyage de Chihiro');
-      expect(anime.episodes.single.id, 'tmdb:movie:129:s1:e1');
-      await expectLater(client.detail('tmdb:tv:129'), throwsFormatException);
-    },
-  );
+      }
+      return {
+        'data': {'Media': _movie},
+      };
+    });
+    final anime = await client.detail('tmdb:movie:129');
+    expect(requests.first.uri.host, 'api.ani.zip');
+    expect(requests.first.uri.queryParameters['themoviedb_id'], '129');
+    expect(requests.last.data['variables']['id'], 199);
+    expect(anime.id, 'tmdb:movie:129');
+    expect(anime.tmdbId, 129);
+    expect(anime.titleFr, 'Le Voyage de Chihiro');
+    expect(anime.episodes.single.id, 'tmdb:movie:129:s1:e1');
+    await expectLater(client.detail('tmdb:tv:129'), throwsFormatException);
+  });
 
   test(
     'refuse une clé inconnue, une fiche différente et les erreurs GraphQL',

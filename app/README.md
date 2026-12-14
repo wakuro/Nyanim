@@ -62,9 +62,13 @@ leur netteté et leur résolution. En l'absence de logo fiable, le titre est
 affiché en texte.
 
 Les pages publiques françaises de TMDB sont consultées sans clé, en vérifiant
-le type et l'identifiant. Pour certaines suites, l'index public
-[Fribb/anime-lists](https://github.com/Fribb/anime-lists) complète les
-correspondances manquantes. Les vignettes TVDB arrivent indépendamment des
+le type, le genre Animation et l’identité de l’œuvre avant d’ouvrir les galeries.
+Un numéro de série peut désigner un tout autre film. Si nécessaire, Nyanim
+recherche le film par ses titres publics et confirme le résultat avec IMDb.
+Les logos français passent avant les versions en caractères latins, puis
+japonaises. Pour les suites, l’index public
+[Fribb/anime-lists](https://github.com/Fribb/anime-lists) précise la saison et
+les décalages de numérotation. Les vignettes TVDB arrivent indépendamment des
 résumés TMDB, chargés par saison. Les compléments des fiches vérifiées sont
 conservés localement et peuvent être actualisés après trois jours.
 

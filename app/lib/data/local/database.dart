@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'catalog_edits.dart';
 import 'daos/anime_state_dao.dart';
@@ -14,6 +15,7 @@ import 'daos/sync_outbox_dao.dart';
 
 part 'database.g.dart';
 part 'portable_keys.dart';
+part 'reset_artwork.dart';
 
 /// Miroir local de `UserAnimeState` (`AnimeStateOut`/`In` dans
 /// `contracts/openapi.json`). `updatedAt` arbitre le LWW.
@@ -298,7 +300,7 @@ class AppDatabase extends _$AppDatabase {
   Future<void> close() => _closing ??= super.close();
 
   @override
-  int get schemaVersion => 13;
+  int get schemaVersion => 14;
 
   /// Les anciennes migrations du cache étaient additives. Lire le schéma
   /// réel permet aussi de reprendre une migration interrompue.
@@ -366,6 +368,7 @@ class AppDatabase extends _$AppDatabase {
           "UPDATE cached_animes SET artwork_at = NULL WHERE id LIKE 'anilist:%' OR id LIKE 'tmdb:%'",
         );
       }
+      if (from < 14) await _resetArtwork();
     }),
   );
 }

@@ -10,7 +10,9 @@ class _SeasonLink {
     this.tvSeason,
     this.offset,
     this.tvOffset,
+    this.imdb,
   );
+  final String? imdb;
   final int tmdb, offset, tvOffset;
   final int? tvdb, season, tvSeason;
 
@@ -98,6 +100,7 @@ Future<_Links> _readLinks(String source) => Isolate.run(() {
     final offset = offsets?['tmdb'] ?? 0;
     final tvOffset = offsets?['tvdb'] ?? 0;
     if (offset is! int || tvOffset is! int) continue;
+    final imdb = row['imdb_id'];
     links[key] = _SeasonLink(
       tmdb,
       _positive(row['tvdb_id']),
@@ -105,6 +108,7 @@ Future<_Links> _readLinks(String source) => Isolate.run(() {
       _positive(seasons?['tvdb']),
       offset,
       tvOffset,
+      imdb is List && imdb.length == 1 ? _text(imdb.single) : null,
     );
   }
   return links;

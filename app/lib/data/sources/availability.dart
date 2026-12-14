@@ -5,6 +5,7 @@ const _calendarKey = '_airings';
 
 String _sourceKey(SourcePlugin p) => p.isNyaa ? p.id : '${p.id}@${p.url}';
 String _episodeKey(String id, int n) => '$id:s1:e$n';
+bool _animationGenre(String genre) => genre.trim().toLowerCase() == 'animation';
 
 /// Les expirations doivent aussi s'appliquer si la base reste silencieuse.
 Stream<T> _withExpiry<T>(Stream<T> input) => Stream.multi((out) {
@@ -136,6 +137,9 @@ extension CatalogAvailability on LocalCatalog {
     if (!work.startsWith(api.prefix) && !work.startsWith('tmdb:')) return;
     final detail = await api.detail(work);
     if (isMovieKind(detail.kind) != card.isMovie) return;
+    if (work.startsWith(api.prefix) && !detail.genres.any(_animationGenre)) {
+      return;
+    }
     final episodes = detail.episodes
         .where(
           (e) =>
@@ -170,6 +174,18 @@ extension CatalogAvailability on LocalCatalog {
       for (final c in candidates)
         if (c.status != 'not_yet_released') c.id: c,
     };
+    if (cards.isEmpty) return [];
+    // Une preuve de sous-titres ne prouve pas qu'un résultat d'instance
+    // est animé. Contrôler le type avant de le proposer à Nyaa ou de l'importer.
+    await Future.wait([
+      for (final id in cards.keys.toList())
+        if (id.startsWith('tmdb:'))
+          _checks.withResource(() async {
+            if (await _optional(() => metadata.isAnimation(id)) != true) {
+              cards.remove(id);
+            }
+          }),
+    ]);
     if (cards.isEmpty) return [];
     final plugins = (await store.all()).where((p) => p.active).toList();
     final known = await confirmedIds();
@@ -378,6 +394,7 @@ extension CatalogAvailability on LocalCatalog {
         final more = await _optional(() => categoryPage(section.key, page));
         if (more == null) break;
         items.addEntries(more.items.map((c) => MapEntry(c.id, c)));
+        eligible.addAll(items.keys);
         if (!more.hasNext) break;
       }
       regular[index] = HomeSection(
@@ -386,7 +403,15 @@ extension CatalogAvailability on LocalCatalog {
         items: items.values.toList(),
       );
     }
-    final visible = await _visibleSections([...regular, ?latest]);
+    final visible = await _visibleSections([
+      for (final section in regular)
+        HomeSection(
+          key: section.key,
+          title: section.title,
+          items: section.items.where((c) => eligible.contains(c.id)).toList(),
+        ),
+      ?latest,
+    ]);
     if (revision != _revision) return watchHomeSections().first;
     await cache.replaceHomeSections([
       ...visible,

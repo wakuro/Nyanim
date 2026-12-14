@@ -234,6 +234,7 @@ class LocalCatalog
         return api.detail(id);
       }
       if (portable) {
+        if (!await metadata.isAnimation(id)) throw _unavailable;
         for (final plugin in await store.all()) {
           if (!plugin.active || plugin.isNyaa) continue;
           final match = await _optional(
@@ -445,6 +446,10 @@ class LocalCatalog
     int tmdbId, {
     String mediaType = 'tv',
   }) async {
+    final id = 'tmdb:$mediaType:$tmdbId';
+    if (await _optional(() => metadata.isAnimation(id)) != true) {
+      return const Result.err(_unavailable);
+    }
     final candidates = _imports[(mediaType, tmdbId)];
     if (candidates != null) {
       for (final plugin in await store.all()) {
@@ -460,7 +465,6 @@ class LocalCatalog
       }
       return const Result.err(_unavailable);
     }
-    final id = 'tmdb:$mediaType:$tmdbId';
     await getAnime(id);
     final card = await cache.getCard(id);
     return card == null ? const Result.err(_unavailable) : Result.ok(card);

@@ -3,7 +3,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const mapping = {
-  'mappings': {'anilist_id': 1, 'type': 'TV', 'themoviedb_id': '77'},
+  'mappings': {
+    'anilist_id': 1,
+    'type': 'TV',
+    'themoviedb_id': '77',
+    'imdb_id': 'tt1234567',
+  },
   'images': [
     {
       'coverType': 'Fanart',
@@ -37,7 +42,9 @@ void main() {
   var episodesPage = season;
   String? redirect;
   var source = mapping;
+  var grouped = false;
   setUp(() {
+    grouped = false;
     requests.clear();
     redirect = null;
     source = mapping;
@@ -49,11 +56,36 @@ void main() {
       InterceptorsWrapper(
         onRequest: (r, h) {
           requests.add(r.uri);
+          if (r.uri.path == '/tv/77') {
+            h.resolve(
+              Response(
+                requestOptions: r,
+                data:
+                    '''<link rel="canonical" href="https://www.themoviedb.org/tv/77">
+            <script type="application/ld+json">{"@type":"TVSeries","genre":["Animation"],"sameAs":["https://www.imdb.com/title/tt1234567"]}</script>
+            ${grouped ? '<a href="/tv/77/season/1">Saison 1</a>' : ''}''',
+              ),
+            );
+            return;
+          }
+          if (grouped && r.uri.path == '/tv/77/season/2') {
+            h.reject(
+              DioException(
+                requestOptions: r,
+                response: Response(requestOptions: r, statusCode: 404),
+              ),
+            );
+            return;
+          }
           if (r.uri.host == 'raw.githubusercontent.com') {
             h.resolve(
               Response(
                 requestOptions: r,
-                data: '[{"anilist_id":1,"themoviedb_id":{"tv":77},"tvdb_id":44,"season":{"tmdb":1,"tvdb":2},"episode_offset":{"tmdb":28}}]',
+                data: source == mapping
+                    ? '[]'
+                    : grouped
+                    ? '[{"anilist_id":1,"themoviedb_id":{"tv":77},"tvdb_id":44,"season":{"tmdb":2,"tvdb":2}}]'
+                    : '[{"anilist_id":1,"themoviedb_id":{"tv":77},"imdb_id":["tt1234567"],"tvdb_id":44,"season":{"tmdb":1,"tvdb":2},"episode_offset":{"tmdb":28}}]',
               ),
             );
             return;
@@ -86,6 +118,39 @@ void main() {
     );
     client = MetadataClient(dio);
   });
+  test('saison TMDB regroupée : exiger le numéro absolu et le titre de chaque épisode', () async {
+    grouped = true;
+    source = {
+      'mappings': {
+        'anilist_id': 1,
+        'themoviedb_id': 77,
+        'imdb_id': 'tt1234567',
+        'thetvdb_id': 44,
+        'type': 'TV',
+      },
+      'episodes': {
+        for (final n in [1, 2])
+          '$n': {
+            'tvdbShowId': 44,
+            'seasonNumber': 2,
+            'episodeNumber': n,
+            'absoluteEpisodeNumber': 24 + n,
+            'title': {'fr': n == 1 ? 'Trésor caché' : 'Autre épisode'},
+          },
+      },
+    };
+    episodesPage = '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org/tv/77/season/1">
+    <div class="card" data-url="/tv/77/season/1/episode/25"><h3><a>Trésor caché</a></h3></div>
+    <div class="card" data-url="/tv/77/season/1/episode/26"><h3><a>Trésor caché (2)</a></h3></div>''';
+    expect(await client.reference('anilist:1:s1:e1'), (
+      tmdb: 77,
+      type: 'tv',
+      season: 1,
+      episode: 25,
+    ));
+    expect(await client.reference('anilist:1:s1:e2'), isNull);
+    expect((await client.clips('anilist:1'))[1]?.reference?.episode, 25);
+  });
   test(
     'TMDB peut ajouter un slug au même identifiant et au même type',
     () async {
@@ -104,7 +169,10 @@ void main() {
     test('redirection refusée : $url', () async {
       redirect = url;
       expect((await client.artwork('tmdb:tv:77', movie: false))?.title, isNull);
-      expect(requests, hasLength(1));
+      expect(requests.map((u) => u.path), [
+        '/tv/77',
+        '/tv/77/images/backdrops',
+      ]);
     });
   }
   test('suite sans identifiant TMDB : saison et décalage explicites, une seule requête d’index', () async {

@@ -17,6 +17,7 @@ import '../../domain/repositories/catalog_repository.dart';
 part 'artwork.dart';
 part 'logo_quality.dart';
 part 'season_index.dart';
+part 'tmdb_identity.dart';
 
 typedef _Json = Map<String, dynamic>;
 typedef EpisodeReference = ({int tmdb, String type, int season, int episode});
@@ -35,6 +36,12 @@ class MetadataClient {
     cacheable: (art) => art.verified,
   );
   final _pages = Pool(3);
+  final _identities = _Recent<String, _Identity>(192);
+  final _matches = _Recent<(int, String), _Match?>(
+    128,
+    cacheable: (m) => m != null,
+  );
+  final _identityPool = Pool(4);
   DateTime? _mappingRetryAt;
   late final _index = _SeasonIndex(_dio);
 
@@ -101,28 +108,39 @@ class MetadataClient {
     } on FormatException {
       return null;
     }
-    final mapping = body['mappings'];
-    final tmdb = int.tryParse(mapping['themoviedb_id'].toString());
-    if (tmdb == null && mapping['type'] == 'TV') {
-      final clipsByNumber = await clips('anilist:${match[1]}');
-      return clipsByNumber[int.tryParse(match[2]!)]?.reference;
+    final type = body['mappings']['type'];
+    final n = int.parse(match[2]!);
+    if (type == 'MOVIE' && n == 1) {
+      final film = await _resolve(int.parse(match[1]!), 'movie', body);
+      if (film != null) {
+        return (tmdb: film.number, type: 'movie', season: 1, episode: 1);
+      }
     }
-    if (tmdb == null || tmdb <= 0) return null;
-    if (mapping['type'] == 'MOVIE' && match[2] == '1') {
-      return (tmdb: tmdb, type: 'movie', season: 1, episode: 1);
-    }
+    if (type != 'TV') return null;
     final row = body['episodes']?[match[2]];
-    if (mapping['type'] != 'TV' || row is! _Json) return null;
-    final season = _positive(row['seasonNumber']);
-    final episode = _positive(row['episodeNumber']);
-    if (season == null || episode == null) return null;
-    return (tmdb: tmdb, type: 'tv', season: season, episode: episode);
+    if (row is! _Json || !_sameShow(row, body['mappings'])) return null;
+    final show = await _resolve(int.parse(match[1]!), 'tv', body);
+    return show?.episode(n, row);
   }
 
-  Future<String> _page(String path, {String? imageLanguage}) async {
+  Future<bool> isAnimation(String id) async {
+    final key = RegExp(r'^tmdb:(movie|tv):([1-9]\d*)$').firstMatch(id);
+    if (key == null) return false;
+    return await _identity(key[1]!, int.parse(key[2]!)) != null;
+  }
+
+  Future<String> _page(
+    String path, {
+    String? imageLanguage,
+    String? query,
+  }) async {
     Future<Response<String>> request(String target) => _dio.get<String>(
       'https://www.themoviedb.org$target',
-      queryParameters: {'language': 'fr-FR', 'image_language': ?imageLanguage},
+      queryParameters: {
+        'language': 'fr-FR',
+        'image_language': ?imageLanguage,
+        'query': ?query,
+      },
       options: Options(
         responseType: ResponseType.plain,
         followRedirects: false,
@@ -135,7 +153,7 @@ class MetadataClient {
       final target = location == null
           ? null
           : response.requestOptions.uri.resolve(location);
-      if (!_samePage(target, path)) {
+      if (query != null || !_samePage(target, path)) {
         throw const FormatException('Redirection TMDB inattendue');
       }
       response = await request(target!.path);
@@ -168,6 +186,7 @@ class MetadataClient {
         () => _pages.withResource(() async {
           _Json? body;
           _SeasonLink? link;
+          var grouped = false;
           var number = int.parse(key[2]!);
           if (key[1] == 'anilist') {
             try {
@@ -179,13 +198,21 @@ class MetadataClient {
             if (map != null && map['type'] != type.toUpperCase()) {
               throw const FormatException('Type inattendu');
             }
-            final tmdb = int.tryParse('${map?['themoviedb_id']}');
-            if (tmdb == null) link = await _index.find(number, type, map);
-            number = tmdb ?? link?.tmdb ?? 0;
-          } else if (key[1] != 'tmdb:$type') {
+            final result = await _resolve(number, type, body);
+            link = result?.link;
+            grouped = result?.grouped != null || (link?.offset ?? 0) > 0;
+            number = result?.number ?? 0;
+          } else if (key[1] != 'tmdb:$type' || !await isAnimation(id)) {
             throw const FormatException('Type inattendu');
           }
-          return _collectArtwork(body, type, number, link, width);
+          return _collectArtwork(
+            body,
+            type,
+            number,
+            link,
+            width,
+            grouped: grouped,
+          );
         }),
       );
     } on Exception {
@@ -203,9 +230,8 @@ class MetadataClient {
     final mapping = data['mappings'];
     final rows = data['episodes'];
     if (mapping['type'] != 'TV' || rows is! _Json) return const {};
-    final tmdb = int.tryParse('${mapping['themoviedb_id']}');
-    final link = tmdb == null && resolveSeason
-        ? await _index.find(int.parse(key[1]!), 'tv', mapping)
+    final show = resolveSeason
+        ? await _resolve(int.parse(key[1]!), 'tv', data)
         : null;
     final result = <int, EpisodeClip>{};
     for (final entry in rows.entries) {
@@ -213,17 +239,13 @@ class MetadataClient {
       final row = entry.value;
       if (n == null || n <= 0 || row is! _Json) continue;
       if (!_sameShow(row, mapping)) continue;
-      final season = _positive(row['seasonNumber']);
-      final episode = _positive(row['episodeNumber']);
       final titles = row['title'];
       result[n] = (
         title: titles is _Json
             ? _text(titles['fr'])?.replaceAll('`', "'")
             : null,
         image: _tvdb(row['image']),
-        reference: tmdb != null && tmdb > 0 && season != null && episode != null
-            ? (tmdb: tmdb, type: 'tv', season: season, episode: episode)
-            : link?.episode(n, season, episode),
+        reference: show?.episode(n, row),
       );
     }
     return result;
@@ -233,6 +255,9 @@ class MetadataClient {
   Future<Map<int, EpisodeText>> season(int tmdb, int season) => _seasons.read(
     (tmdb, season),
     () => _seasonPages.withResource(() async {
+      if (!await isAnimation('tmdb:tv:$tmdb')) {
+        throw const FormatException('Série animée non vérifiée');
+      }
       final path = '/tv/$tmdb/season/$season';
       final source = await _page(path);
       return _parseSeason(source, path);
@@ -424,6 +449,11 @@ class MetadataClient {
         throw const FormatException('Correspondance TMDB indisponible');
       }
       anilistId = mapping['anilist_id'] as int;
+      final type = movie ? 'movie' : 'tv';
+      final identity = await _identity(type, number);
+      if (identity == null || !identity.matches(body, movie: movie)) {
+        throw const FormatException('Fiche TMDB incompatible');
+      }
       titleFr = _text(body['titles']?['fr']);
       if (!movie) coordinates = body['episodes'] as _Json? ?? const {};
     }
