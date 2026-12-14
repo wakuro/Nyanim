@@ -7,6 +7,7 @@ import '../../core/result.dart';
 import '../../domain/entities/anime.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/repositories/catalog_repository.dart';
+import '../local/catalog_edits.dart';
 import '../local/daos/catalog_cache_dao.dart';
 import '../local/database.dart' show CachedAnime, CachedEpisode;
 import '../remote/dto/catalog_dto.dart';
@@ -47,8 +48,7 @@ mixin LocalEdits implements CatalogRepository {
   String get profileKey;
   CatalogCacheDao get cache;
 
-  String _animeKey(String id) =>
-      'edits:${Uri.encodeComponent(profileKey)}:anime:$id';
+  String _animeKey(String id) => animeEditKey(profileKey, id);
   String _episodeKey(String id) =>
       'edits:${Uri.encodeComponent(profileKey)}:episode:$id';
 
@@ -106,6 +106,11 @@ mixin LocalEdits implements CatalogRepository {
       final restore = <String, dynamic>{};
       for (final field in changes == null ? data.keys.toList() : reset) {
         data.remove(field);
+        if (!episode &&
+            field == 'logo_image_url' &&
+            (id.startsWith('anilist:') || id.startsWith('tmdb:'))) {
+          restore['artworkAt'] = null;
+        }
         // Les sauvegardes v10 ne connaissaient pas encore la copie française.
         if (!episode &&
             field == 'synopsis' &&
@@ -411,7 +416,9 @@ mixin LocalEdits implements CatalogRepository {
         seasons[n] = AnimeSeasonInfo(
           seasonNumber: n,
           title: seasons[n]?.title,
-          episodeCount: episodes.where((e) => e.seasonNumber == n).length,
+          episodeCount: anime.status == 'finished'
+              ? episodes.where((e) => e.seasonNumber == n).length
+              : seasons[n]?.episodeCount,
         );
       }
     }
@@ -447,7 +454,9 @@ mixin LocalEdits implements CatalogRepository {
       languages: anime.languages,
       numberOfEpisodes:
           edit?.numberOfEpisodes ??
-          (previous != null && episodes.length > (anime.numberOfEpisodes ?? 0)
+          (previous != null &&
+                  anime.status == 'finished' &&
+                  episodes.length > (anime.numberOfEpisodes ?? 0)
               ? episodes.length
               : anime.numberOfEpisodes),
       numberOfSeasons: previous == null

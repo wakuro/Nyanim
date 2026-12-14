@@ -10,6 +10,7 @@ import '../../domain/entities/user_anime_state.dart';
 import '../../domain/repositories/catalog_repository.dart';
 import '../../domain/repositories/sync_repository.dart';
 import '../search/browse_index.dart';
+import 'source_queue.dart';
 
 bool publicWork(String id) =>
     id.startsWith('anilist:') || id.startsWith('tmdb:');
@@ -62,20 +63,116 @@ final episodeDetailsProvider = StreamProvider.autoDispose
       }
     });
 
-final warmResumeProvider = FutureProvider.autoDispose
-    .family<void, (String, String)>((ref, key) async {
-      final catalog = ref.watch(catalogRepositoryProvider);
-      if (catalog is! LocalCatalog) return;
-      final anime = await catalog.cache.getAnime(key.$1, onlyEpisode: key.$2);
-      if (anime != null) {
-        await catalog.warmEpisode(anime, anime.episodes.single);
+final sourceQueueProvider = Provider((ref) {
+  ref.watch(catalogRepositoryProvider);
+  ref.watch(searchRevisionProvider);
+  return SourceQueue();
+});
+
+// Clés stables même si Drift réémet les cartes après chaque enrichissement.
+typedef HomeTarget = ({String id, String? episode, int number, int priority});
+final warmHomeProvider = FutureProvider.autoDispose.family<int?, HomeTarget>((
+  ref,
+  target,
+) async {
+  final catalog = ref.watch(catalogRepositoryProvider);
+  if (catalog is! LocalCatalog) return null;
+  final id = target.id;
+  final ep = target.episode ?? '$id:s1:e${target.number}';
+  var active = true;
+  ref.onDispose(() => active = false);
+  return ref.watch(sourceQueueProvider).run(
+    ep,
+    target.priority,
+    () => active,
+    () async {
+      if (target.episode != null || !id.startsWith('anilist:')) {
+        final detail = await catalog.cache.getAnime(
+          id,
+          onlyEpisode: target.episode,
+        );
+        final e = detail?.episodes
+            .where(
+              (e) => target.episode != null || e.episodeNumber == target.number,
+            )
+            .firstOrNull;
+        if (detail != null && e != null && active) {
+          return catalog.warmEpisode(detail, e);
+        }
       }
+      if (!id.startsWith('anilist:') || ep != '$id:s1:e${target.number}') {
+        return null;
+      }
+      final card = await catalog.cache.getCard(id);
+      if (!active || card == null || card.status == 'not_yet_released') {
+        return null;
+      }
+      return catalog.warmCard(card, target.number);
+    },
+  );
+});
+
+final cachedSourceCountProvider = FutureProvider.autoDispose
+    .family<int?, (String, String)>((ref, key) async {
+      final catalog = ref.watch(catalogRepositoryProvider);
+      if (catalog is! LocalCatalog) return null;
+      ref.watch(sourceQueueProvider);
+      return catalog.cachedSourceCount(key.$1, key.$2);
     });
 
 final warmEpisodeProvider = FutureProvider.autoDispose
-    .family<void, (Anime, Episode)>((ref, pair) async {
+    .family<int?, (Anime, Episode, int)>((ref, pair) async {
       final catalog = ref.watch(catalogRepositoryProvider);
-      if (catalog is LocalCatalog) await catalog.warmEpisode(pair.$1, pair.$2);
+      if (catalog is! LocalCatalog) return null;
+      var active = true;
+      ref.onDispose(() => active = false);
+      return ref
+          .watch(sourceQueueProvider)
+          .run(
+            pair.$2.id,
+            pair.$3,
+            () => active,
+            () => catalog.warmEpisode(pair.$1, pair.$2),
+          );
+    });
+
+// Ne pas placer les centaines d'épisodes d'une longue série dans la file.
+// Les tuiles construites par la grille passent devant le lot en attente.
+final warmSeasonProvider = FutureProvider.autoDispose
+    .family<void, (Anime, int)>((ref, key) async {
+      final catalog = ref.watch(catalogRepositoryProvider);
+      if (catalog is! LocalCatalog) return;
+      final queue = ref.watch(sourceQueueProvider);
+      var active = true;
+      ref.onDispose(() => active = false);
+      if ((await catalog.settings.getPreferences()).valueOrNull?.dataSaver !=
+              false ||
+          !active) {
+        return;
+      }
+      final episodes = key.$1.episodes
+          .where(
+            (e) =>
+                e.seasonNumber == key.$2 &&
+                e.airDate?.isAfter(DateTime.now()) != true,
+          )
+          .toList();
+      for (var i = 0; active && i < episodes.length; i += 6) {
+        await Future.wait(
+          episodes.skip(i).take(6).map((e) async {
+            try {
+              await queue.run(
+                e.id,
+                2,
+                () => active,
+                () => catalog.warmEpisode(key.$1, e),
+              );
+            } catch (_) {
+              // La tuile visible propose de relancer uniquement cet épisode.
+            }
+          }),
+        );
+      }
     });
 
 /// Les dernières fiches sont accessibles dès la construction du premier rendu.

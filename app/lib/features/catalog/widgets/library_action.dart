@@ -44,6 +44,7 @@ class LibraryAction extends ConsumerStatefulWidget {
 class _LibraryActionState extends ConsumerState<LibraryAction> {
   final _menuFocus = FocusNode();
   bool _busy = false;
+  bool _hovered = false;
   bool _added = false;
   late UserAnimeState? _state = _visibleState;
 
@@ -140,12 +141,7 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
     }
   }
 
-  Widget _buttonContent(
-    String label,
-    IconData icon,
-    bool hovered,
-    bool pressed,
-  ) {
+  Widget _buttonContent(String label, IconData icon) {
     final p = context.palette;
     final style = Theme.of(context).textTheme.labelLarge?.copyWith(
       color: widget.onBanner ? Colors.white : null,
@@ -158,12 +154,6 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
         padding: const EdgeInsets.symmetric(
           horizontal: Space.sm,
           vertical: Space.xs,
-        ),
-        decoration: BoxDecoration(
-          color: hovered || pressed
-              ? (widget.onBanner ? Colors.white12 : p.surfaceHigh)
-              : null,
-          borderRadius: widget.onBanner ? Radii.rPill : Radii.rMd,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -267,8 +257,7 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
                   onTap: current == null
                       ? () => _write(ref.read(addToLibraryProvider))
                       : toggle,
-                  builder: (_, hovered, pressed) =>
-                      _buttonContent(label, icon, hovered, pressed),
+                  builder: (_, _, _) => _buttonContent(label, icon),
                 ),
               ),
             ),
@@ -297,15 +286,31 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
             ),
           ],
         );
+        final surface = MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: AnimatedContainer(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : Motion.fast,
+            decoration: BoxDecoration(
+              color: _hovered && !_busy
+                  ? (widget.onBanner ? Colors.white12 : p.surfaceHigh)
+                  : Colors.transparent,
+              borderRadius: widget.onBanner ? Radii.rPill : Radii.rMd,
+            ),
+            child: actions,
+          ),
+        );
         return widget.onBanner
             ? DecoratedBox(
                 decoration: const BoxDecoration(
                   color: Color(0x806e6974),
                   borderRadius: Radii.rPill,
                 ),
-                child: actions,
+                child: surface,
               )
-            : ClaySurface(control: true, child: actions);
+            : ClaySurface(control: true, child: surface);
       },
     );
   }

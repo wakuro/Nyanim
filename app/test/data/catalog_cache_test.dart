@@ -62,7 +62,13 @@ void main() {
         kind: 'tv',
         status: 'releasing',
         episodes: [
-          Episode(id: next.episodeId, seasonNumber: 1, episodeNumber: 11),
+          Episode(
+            id: next.episodeId,
+            seasonNumber: 1,
+            episodeNumber: 11,
+            thumbnailUrl: 'preview',
+            stillImageUrl: 'original',
+          ),
         ],
       ),
     );
@@ -76,6 +82,10 @@ void main() {
     );
     expect(await dao.watchNextEpisodes(section).first, isEmpty);
     expect(
+      (await dao.watchContinueWatching().first).single.thumbnailUrl,
+      'original',
+    );
+    expect(
       (await dao.watchContinueWatching().first).single.episodeId,
       next.episodeId,
     );
@@ -86,6 +96,11 @@ void main() {
     );
     await save(12, true);
     expect(await dao.watchNextEpisodes(section).first, isEmpty);
+    await save(8, true);
+    expect(
+      (await dao.watchNextEpisodes(section).first).single.episodeNumber,
+      9,
+    );
   });
   test(
     'numéro du dernier épisode conservé hors ligne, uniquement sur sa rangée',

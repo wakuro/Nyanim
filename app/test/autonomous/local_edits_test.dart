@@ -3,6 +3,7 @@ import 'package:anima/data/local/database.dart';
 import 'package:anima/data/sources/local_edits.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/episode.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -94,6 +95,20 @@ void main() {
     expect((await fr.getCard(_id))?.synopsis, 'Perso');
     await repo.clearAnimeOverride(_id);
     expect((await fr.getCard(_id))?.synopsis, 'Original');
+  });
+
+  test('rouvrir une série en cours ne transforme pas le nombre diffusé en total de saison', () async {
+    const ongoing = Anime(
+      id: _id,
+      canonicalTitle: 'Série',
+      kind: 'tv',
+      status: 'releasing',
+      seasons: [AnimeSeasonInfo(seasonNumber: 1)],
+      episodes: [Episode(id: 'e1', seasonNumber: 1, episodeNumber: 1)],
+    );
+    final merged = await repo.applyEdits(ongoing, previous: ongoing);
+    expect(merged.numberOfEpisodes, isNull);
+    expect(merged.seasons.single.episodeCount, isNull);
   });
 
   test(
@@ -256,6 +271,10 @@ void main() {
 
   test('images de fiche : choisir une vignette comme bannière et restaurer le catalogue', () async {
     await cache.upsertAnime(_anime);
+    // Le sélecteur n'expose que les logos publics déjà réexaminés.
+    await cache
+        .update(cache.cachedAnimes)
+        .write(CachedAnimesCompanion(artworkAt: Value(DateTime.now())));
     final initial = (await repo.getAnimeArtwork(_id)).valueOrNull!;
     expect(initial.hasOverride, isFalse);
     final poster = initial.of('poster').single;
@@ -287,6 +306,12 @@ void main() {
       banner.path,
     );
     await repo.setAnimeOverride(_id, reset: ['banner_image_url']);
+    await repo.setAnimeOverride(_id, reset: ['logo_image_url']);
+    expect(
+      (await cache.getCard(_id))?.logoImageUrl,
+      isNull,
+      reason: 'L’ancien logo sauvegardé doit être réexaminé',
+    );
     expect(
       (await repo.applyEdits(_anime)).bannerImageUrl,
       _anime.bannerImageUrl,

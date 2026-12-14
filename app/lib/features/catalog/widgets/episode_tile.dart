@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/episode.dart';
@@ -25,11 +26,15 @@ class EpisodeTile extends StatelessWidget {
     required this.tone,
     this.progress,
     this.onChangeSource,
+    this.sources,
+    this.onRetry,
   });
 
   final Episode episode;
   final VoidCallback onPlay;
   final VoidCallback? onChangeSource;
+  final AsyncValue<int?>? sources;
+  final VoidCallback? onRetry;
   final UserEpisodeProgress? progress;
   final Color tone;
 
@@ -61,6 +66,7 @@ class EpisodeTile extends StatelessWidget {
     final p = context.palette;
     final theme = Theme.of(context);
     final e = episode;
+    final count = sources == null ? e.sourceCount : sources?.valueOrNull ?? 0;
     final pr = progress;
     final watched = pr?.isCompleted ?? false;
 
@@ -163,10 +169,10 @@ class EpisodeTile extends StatelessWidget {
                   color: watched ? p.textMid : p.textHigh,
                 ),
               ),
-              if ((e.overviewFr ?? e.overview ?? e.synopsis) != null) ...[
+              if (e.frenchSummary case final summary?) ...[
                 const SizedBox(height: 2),
                 Text(
-                  (e.overviewFr ?? e.overview ?? e.synopsis)!,
+                  summary,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -234,22 +240,39 @@ class EpisodeTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: Space.xxs),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  if (e.sourceCount > 1)
-                    ClayBadge(
-                      label: '${e.sourceCount} SOURCES',
-                      icon: Icons.hub_outlined,
-                    )
-                  else if (e.sourceCount == 1)
-                    const ClayBadge(label: '1 SOURCE')
-                  else
-                    const Tooltip(
-                      message: 'Ouvrir l’épisode pour rechercher une source',
-                      child: ClayBadge(label: 'SOURCES À CHERCHER'),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: switch (sources) {
+                        AsyncLoading() => const ClayBadge(label: 'RECHERCHE…'),
+                        AsyncError() => TextButton(
+                          onPressed: onRetry,
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 30),
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('RÉESSAYER'),
+                        ),
+                        AsyncData(value: 0) => const ClayBadge(
+                          label: 'AUCUNE SOURCE',
+                        ),
+                        _ when count > 1 => ClayBadge(
+                          label: '$count SOURCES',
+                          icon: Icons.hub_outlined,
+                        ),
+                        _ when count == 1 => const ClayBadge(label: '1 SOURCE'),
+                        _ => const Tooltip(
+                          message:
+                              'Ouvrir l’épisode pour rechercher une source',
+                          child: ClayBadge(label: 'SOURCES À CHERCHER'),
+                        ),
+                      },
                     ),
+                  ),
                   if (onChangeSource != null)
                     AnimatedOpacity(
                       duration: MediaQuery.disableAnimationsOf(context)

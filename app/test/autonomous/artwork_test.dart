@@ -34,6 +34,7 @@ void main() {
   final requests = <Uri>[];
   late MetadataClient client;
   var body = page;
+  var episodesPage = season;
   String? redirect;
   var source = mapping;
   setUp(() {
@@ -41,6 +42,7 @@ void main() {
     redirect = null;
     source = mapping;
     body = page;
+    episodesPage = season;
     final dio = Dio();
     addTearDown(dio.close);
     dio.interceptors.add(
@@ -75,7 +77,7 @@ void main() {
               data: r.uri.host == 'api.ani.zip'
                   ? source
                   : r.uri.path.contains('/season/')
-                  ? season
+                  ? episodesPage
                   : body,
             ),
           );
@@ -132,6 +134,26 @@ void main() {
       hasLength(1),
     );
   });
+  test(
+    'une page française peut contenir des résumés de secours non traduits',
+    () async {
+      episodesPage = season
+          .replaceFirst(
+            'Il s&#39;en va.',
+            'The journey begins in a distant village.',
+          )
+          .replaceFirst(
+            '</html>',
+            '''
+    <div class="card" data-url="/tv/77/season/2/episode/4"><div lang="en" class="overview"><p>Welcome!</p></div></div>
+    <div class="card" data-url="/tv/77/season/2/episode/5"><div class="overview"><p>Le voyage commence.</p></div></div></html>''',
+          );
+      final result = await client.season(77, 2);
+      expect(result[3]?.synopsis, isNull);
+      expect(result[4]?.synopsis, isNull);
+      expect(result[5]?.synopsis, 'Le voyage commence.');
+    },
+  );
   test('un seul mapping pour le fond, les vignettes et la lecture, saison réelle pour le synopsis', () async {
     final artwork = client.artwork('anilist:1', movie: false);
     final clips = client.clips('anilist:1');

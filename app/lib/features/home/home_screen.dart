@@ -18,6 +18,7 @@ import '../../shared/widgets/spatial/ambient_backdrop.dart';
 import 'home_controller.dart';
 import 'widgets/continue_watching_rail.dart';
 import '../catalog/menus/anime_menu.dart';
+import '../catalog/menus/episode_menu.dart';
 import '../catalog/catalog_controller.dart';
 import '../search/browse_index.dart';
 import 'widgets/hero_carousel.dart';
@@ -72,6 +73,32 @@ class HomeScreen extends ConsumerWidget {
         ref.watch(nextEpisodesProvider).valueOrNull ??
         const <ContinueWatchingItem>[];
     final hero = ref.watch(heroItemsProvider);
+    final continueItems = watching.valueOrNull ?? const [];
+    final progress = ref.watch(viewingProvider).valueOrNull;
+    for (final item in [...continueItems.take(20), ...nextItems.take(20)]) {
+      ref.watch(
+        warmHomeProvider((
+          id: item.animeId,
+          episode: item.episodeId,
+          number: item.episodeNumber,
+          priority: item.progressSeconds > 0 ? 3 : 4,
+        )).select((_) => null),
+      );
+    }
+    for (final section in sections.where((s) => s.key == 'latest_episodes')) {
+      for (final card in section.items.take(20)) {
+        if (section.episodeNumbers[card.id] case final n?) {
+          ref.watch(
+            warmHomeProvider((
+              id: card.id,
+              episode: null,
+              number: n,
+              priority: 5,
+            )).select((_) => null),
+          );
+        }
+      }
+    }
     for (final card in {
       ...hero,
       ...sections
@@ -80,13 +107,19 @@ class HomeScreen extends ConsumerWidget {
           .take(10),
     }) {
       if (publicWork(card.id)) ref.watch(cardArtworkProvider(card.id));
+      ref.watch(
+        warmHomeProvider((
+          id: card.id,
+          episode: null,
+          number: progress?[card.id]?.next ?? 1,
+          priority: 6,
+        )).select((_) => null),
+      );
     }
-    final continueItems = watching.valueOrNull ?? const [];
     if (continueItems.isNotEmpty) {
       final next = continueItems.first;
       if (publicWork(next.animeId)) {
         ref.watch(cardArtworkProvider(next.animeId));
-        ref.watch(warmResumeProvider((next.animeId, next.episodeId)));
       }
     }
 

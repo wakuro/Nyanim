@@ -109,9 +109,11 @@ class SmartImage extends StatelessWidget {
         final hauteur = _cible(constraints.maxHeight, densite);
         // TMDB fournit une miniature CDN : pas de deuxième téléchargement
         // de l'original, ni de transformation des URL personnelles du NAS.
+        final original = url.replaceFirst(_cdnSize, _original);
+        final target = backdrop ? original : _miniature(original, largeur);
         final preview =
-            backdrop && url.startsWith('https://image.tmdb.org/t/p/original/')
-            ? url.replaceFirst('/original/', '/w780/')
+            target.startsWith(_original) && (backdrop || (largeur ?? 0) > 780)
+            ? target.replaceFirst('/original/', backdrop ? '/w780/' : '/w342/')
             : null;
         Widget lowRes({bool failed = false}) => preview == null
             ? placeholder(failed: failed)
@@ -125,7 +127,7 @@ class SmartImage extends StatelessWidget {
               );
 
         return CachedNetworkImage(
-          imageUrl: backdrop ? url : _miniature(url, largeur),
+          imageUrl: target,
           fit: fit,
           alignment: alignment,
           fadeInDuration: MediaQuery.disableAnimationsOf(context)
@@ -158,16 +160,15 @@ class SmartImage extends StatelessWidget {
     );
   }
 
-  // Demander au CDN le palier supérieur à la largeur physique. Les fonds et
-  // les URL des autres fournisseurs gardent leur chemin d'origine.
+  static const _original = 'https://image.tmdb.org/t/p/original/';
+  static final _cdnSize = RegExp(r'^https://image\.tmdb\.org/t/p/w\d+/');
+
+  // Demander au CDN le palier supérieur à la largeur physique, même si le
+  // catalogue fournissait un ancien aperçu. Les autres hôtes sont inchangés.
   static String _miniature(String url, int? width) {
-    if (width == null || !url.startsWith('https://image.tmdb.org/t/p/')) {
+    if (width == null || !url.startsWith(_original)) {
       return url;
     }
-    if (url.contains('/w780/') && width <= 300) {
-      return url.replaceFirst('/w780/', '/w300/');
-    }
-    if (!url.contains('/original/')) return url;
     for (final size in const [92, 154, 185, 342, 500, 780]) {
       if (width <= size) return url.replaceFirst('/original/', '/w$size/');
     }

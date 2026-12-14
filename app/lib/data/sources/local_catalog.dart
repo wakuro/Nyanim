@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
-import 'package:drift/drift.dart' show ComparableExpr, Value;
+import 'package:drift/drift.dart'
+    show BooleanExpressionOperators, ComparableExpr, Value;
 import 'package:pool/pool.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,7 +21,13 @@ import '../../domain/title_search.dart';
 import '../../features/player/skip_segments.dart';
 import '../local/daos/catalog_cache_dao.dart';
 import '../local/database.dart'
-    show CachedAnimesCompanion, CachedEpisodesCompanion, VostfrProof;
+    show
+        CachedAnimesCompanion,
+        CachedEpisodesCompanion,
+        CachedVersion,
+        VostfrProof;
+import '../remote/dto/catalog_dto.dart' show SourceDto;
+import '../repositories/catalog_repository_impl.dart';
 import '../local/local_torrent_engine.dart';
 import 'local_edits.dart';
 import 'metadata.dart';
@@ -30,6 +38,8 @@ import 'source_accounts.dart';
 
 part 'catalog_enrichment.dart';
 part 'availability.dart';
+part 'version_cache.dart';
+part 'viewing.dart';
 
 const _unavailable = AppFailure(
   code: 'source_unavailable',
@@ -76,7 +86,11 @@ class LocalCatalog
     required this.nyaa,
     required this.settings,
     required this.sync,
-  });
+    bool? localPlayback,
+  }) : localPlayback = localPlayback ?? LocalTorrentEngine.supported;
+
+  final bool localPlayback;
+  final _resolving = <(String, String, String), Future<EpisodeSources?>>{};
 
   @override
   final String profileKey;
@@ -137,7 +151,10 @@ class LocalCatalog
 
   @override
   Stream<List<HomeSection>> watchHomeSections() =>
-      _withExpiry(cache.watchHomeSections()).asyncMap(_visibleSections);
+      _withExpiry(cache.watchHomeSections()).asyncMap((sections) async {
+        final verified = await _visibleSections(sections);
+        return _personalize(verified, await viewing());
+      });
 
   Stream<Map<String, AnimeCard>> watchBrowseIndex() =>
       _withExpiry(cache.watchCardIndex()).asyncMap((index) async {
@@ -468,36 +485,96 @@ class LocalCatalog
   Future<Result<EpisodeSources, AppFailure>> getEpisodeSources(
     String episodeId, {
     Future<void>? untilCancelled,
+    void Function(EpisodeSources)? onUpdated,
   }) async {
-    const cancelled = Result<EpisodeSources, AppFailure>.err(
-      AppFailure(
-        code: 'episode_source_search_cancelled',
-        message: 'Recherche annulée.',
-      ),
-    );
+    final db = store.db;
     var stopped = false;
     final cancellation = untilCancelled?.then((_) {
       stopped = true;
-      return <EpisodeSources?>[];
+      return const Result<EpisodeSources, AppFailure>.err(
+        AppFailure(
+          code: 'episode_source_search_cancelled',
+          message: 'Recherche annulée.',
+        ),
+      );
     });
-    final db = store.db;
     final cached = await (db.select(
       db.cachedEpisodes,
     )..where((t) => t.id.equals(episodeId))).getSingleOrNull();
-    if (stopped) return cancelled;
+    if (stopped) return cancellation!;
     final id =
         cached?.animeId ??
         RegExp(r'^(.+):s\d+:e\d+$').firstMatch(episodeId)?.group(1);
     if (id == null) return const Result.err(_unavailable);
-    final anime =
-        await cache.getAnime(id, onlyEpisode: episodeId) ??
-        (await getAnime(id)).valueOrNull;
+    var anime = await cache.getAnime(id, onlyEpisode: episodeId);
+    if (anime == null && id.startsWith('anilist:')) {
+      final card = await cache.getCard(id);
+      final n = int.tryParse(episodeId.split(':e').last);
+      if (card != null &&
+          n != null &&
+          episodeId == _episodeKey(id, n) &&
+          (await _proofs()).any((p) => p.episodeId == episodeId)) {
+        anime = _forEpisode(card, n);
+      }
+    }
+    anime ??= (await getAnime(id)).valueOrNull;
     final episode = anime?.episodes.where((e) => e.id == episodeId).firstOrNull;
     if (anime == null || episode == null) return const Result.err(_unavailable);
     final preferences =
         (await settings.getPreferences()).valueOrNull ?? const Preferences();
-    final active = (await store.all()).where((p) => p.active).toList();
-    if (stopped) return cancelled;
+    if (stopped) return cancellation!;
+    final active = (await store.all())
+        .where((p) => p.active && (localPlayback || !p.isNyaa))
+        .toList();
+    if (active.length > 1) {
+      final saved = await _cachedBatches(id, episodeId, active);
+      if (stopped) return cancellation!;
+      if (saved.isNotEmpty) {
+        final ready = await _combine(
+          episode,
+          preferences,
+          saved.entries.map((e) => (e.key, e.value)),
+          null,
+        );
+        final best = ready.valueOrNull?.defaultSource;
+        final dub =
+            Preferences.preferredVersion(preferences.preferredLangs) == 'vf';
+        if (best != null &&
+            (saved.length == active.length ||
+                (dub ? best.audioLangs.contains('fr') : hasVostfr(best)))) {
+          if (saved.length < active.length) {
+            final loading = _resolve(
+              anime,
+              episode,
+              preferences,
+              plugins: active,
+            );
+            unawaited(
+              _optional(() => loading).then((result) {
+                final all = result?.valueOrNull;
+                if (all != null && all.defaultSource != null) {
+                  onUpdated?.call(all);
+                }
+              }),
+            );
+          }
+          return ready;
+        }
+      }
+    }
+    return Future.any([_resolve(anime, episode, preferences), ?cancellation]);
+  }
+
+  Future<Result<EpisodeSources, AppFailure>> _resolve(
+    Anime anime,
+    Episode episode,
+    Preferences preferences, {
+    List<SourcePlugin>? plugins,
+  }) async {
+    final id = anime.id;
+    final episodeId = episode.id;
+    final active =
+        plugins ?? (await store.all()).where((p) => p.active).toList();
     Future<EpisodeReference?> identify() async {
       if (id.startsWith('anilist:')) return metadata.reference(episodeId);
       final type = anime.mediaType;
@@ -517,82 +594,85 @@ class LocalCatalog
     }
 
     Future<EpisodeReference?>? reference;
-    final tasks = <Future<EpisodeSources?>>[];
+    final tasks = <Future<(String, EpisodeSources)?>>[];
     AppFailure? failure;
     for (final plugin in active) {
-      if (plugin.isNyaa) {
-        if (LocalTorrentEngine.supported) {
-          tasks.add(
-            _optional(() async {
-              final batch = await _nyaaSources(anime, episode, preferences);
-              if (!stopped) {
-                await _optional(
-                  () => _rememberSources(plugin, id, episodeId, batch),
-                );
+      if (plugin.isNyaa && !localPlayback) {
+        failure = _mobile;
+        continue;
+      }
+      tasks.add(
+        _optional<(String, EpisodeSources)?>(() async {
+          try {
+            final batch = await _versions(plugin, id, episodeId, () async {
+              if (plugin.isNyaa) {
+                return _nyaaSources(anime, episode, preferences);
               }
-              return batch;
-            }),
-          );
-        } else {
-          failure = _mobile;
-        }
-      } else {
-        tasks.add(
-          _optional<EpisodeSources?>(() async {
-            try {
               final api = await _api(plugin);
               var target = id.startsWith('tmdb:')
                   ? await api.alias(episodeId) ?? episodeId
                   : episodeId;
-              if (stopped) return null;
               if (!target.startsWith(api.prefix)) {
                 final key = await (reference ??= identify());
-                if (key == null || stopped) return null;
+                if (key == null) return null;
                 final match = await api.matchEpisode(
                   anime.titleRomaji ?? anime.canonicalTitle,
                   key,
-                  untilCancelled: untilCancelled,
                 );
-                if (match == null || stopped) return null;
+                if (match == null) return null;
                 target = match;
               }
-              final batch = await api.sources(target, untilCancelled);
-              if (stopped) return null;
-              await _optional(
-                () => _rememberSources(plugin, id, episodeId, batch),
-              );
-              for (final source in [
-                if (batch.defaultSource != null) batch.defaultSource!,
-                ...batch.sourcesByResolution.values.expand((e) => e),
-              ]) {
-                _routes[(episodeId, source.id)] = (
-                  episode: target,
-                  origin: plugin.url!,
-                );
-              }
-              while (_routes.length > 1024) {
-                _routes.remove(_routes.keys.first);
-              }
-              return batch;
-            } on AppFailure catch (error) {
-              if (failure?.code != 'episode_source_search_pending') {
-                failure = error;
-              }
-              rethrow;
+              return api.sources(target, null);
+            });
+            if (batch == null) return null;
+            return (_sourceKey(plugin), batch);
+          } on AppFailure catch (error) {
+            if (failure?.code != 'episode_source_search_pending') {
+              failure = error;
             }
-          }),
-        );
-      }
+            rethrow;
+          }
+        }),
+      );
     }
     // Les flux RSS peuvent aussi être attendus par une autre fiche. Une
     // annulation libère ce lecteur sans annuler leur requête partagée.
-    final batches = (await Future.any([Future.wait(tasks), ?cancellation]))
-        .nonNulls;
-    if (stopped) return cancelled;
+    final results = await Future.wait(tasks);
+    return _combine(episode, preferences, results.nonNulls, failure);
+  }
+
+  Future<Result<EpisodeSources, AppFailure>> _combine(
+    Episode episode,
+    Preferences preferences,
+    Iterable<(String, EpisodeSources)> results,
+    AppFailure? failure,
+  ) async {
+    final episodeId = episode.id;
+    final enabled = {
+      for (final p in await store.all())
+        if (p.active) _sourceKey(p): p,
+    };
+    final batches = <EpisodeSources>[];
+    for (final (key, batch) in results) {
+      final plugin = enabled[key];
+      if (plugin == null) continue;
+      batches.add(batch);
+      if (!plugin.isNyaa) {
+        for (final source in batch.candidates) {
+          _routes[(episodeId, source.id)] = (
+            episode: batch.episodeId,
+            origin: plugin.url!,
+          );
+        }
+      }
+    }
+    while (_routes.length > 1024) {
+      _routes.remove(_routes.keys.first);
+    }
     if (batches.isEmpty) return Result.err(failure ?? _unavailable);
     // Seul le moteur local utilise ces coordonnées pour choisir un fichier du lot.
     final local = batches
-        .where((b) => b.defaultSource?.id.startsWith('nyaa:') == true)
+        .where((b) => b.candidates.any((s) => s.id.startsWith('nyaa:')))
         .firstOrNull;
     final versions = selectVersions(
       episodeId: episodeId,
@@ -604,8 +684,8 @@ class LocalCatalog
     );
     if (versions.defaultSource == null &&
         failure != null &&
-        failure!.code != _mobile.code) {
-      return Result.err(failure!);
+        failure.code != _mobile.code) {
+      return Result.err(failure);
     }
     return Result.ok(versions);
   }

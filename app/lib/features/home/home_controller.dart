@@ -22,6 +22,12 @@ final homeSectionsProvider = StreamProvider<List<HomeSection>>((ref) {
   return ref.watch(homeRepositoryProvider).watchHomeSections();
 });
 
+final viewingProvider = StreamProvider.autoDispose<Map<String, Viewing>>((ref) {
+  final repo = ref.watch(homeRepositoryProvider);
+  if (repo is! LocalCatalog) return Stream.value(const {});
+  return repo.watchViewing();
+});
+
 /// Rafraîchissement réseau, déclenché en tâche de fond. Son résultat n'est
 /// jamais attendu par un widget : il écrit dans drift, et c'est l'écriture
 /// qui met l'écran à jour.

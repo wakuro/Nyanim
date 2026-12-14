@@ -214,13 +214,14 @@ class _GenreChip extends StatelessWidget {
   }
 }
 
-class _BrowseGrid extends StatelessWidget {
+class _BrowseGrid extends ConsumerWidget {
   const _BrowseGrid({required this.cards});
 
   final List<AnimeCard> cards;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final progress = ref.watch(viewingProvider).valueOrNull;
     final scaler = MediaQuery.textScalerOf(context);
     final text = Theme.of(context).textTheme;
     double line(TextStyle style) =>
@@ -244,7 +245,10 @@ class _BrowseGrid extends StatelessWidget {
           itemBuilder: (context, i) => AnimeContextMenu(
             card: cards[i],
             child: PosterCard(
+              key: ValueKey(cards[i].id),
               card: cards[i],
+              progress: progress?[cards[i].id]?.fraction(cards[i]),
+              subtitle: progress?[cards[i].id]?.label(cards[i]),
               onTap: () =>
                   context.push('/catalog/${cards[i].id}', extra: cards[i]),
             ),

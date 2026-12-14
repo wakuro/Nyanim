@@ -22,6 +22,9 @@ class NyaaClient {
   final Dio _dio;
   final _searches = Pool(3);
   final _numberings = Pool(4);
+  // Références identifiées sans ambiguïté pendant la lecture du calendrier.
+  final _publishedSources = <(String, int), List<_Release>>{};
+  DateTime? _publishedUntil;
 
   // Flux bruts uniquement : les préférences et la correspondance avec
   // l'épisode sont réévaluées à chaque ouverture, y compris après préchargement.
@@ -118,14 +121,21 @@ class NyaaClient {
         break;
       }
     }
-    return _published(
+    final versions = <(String, int), List<_Release>>{};
+    final section = await _published(
       calendar,
       recent.values,
       numbering,
       _numberings,
       since,
       now,
+      versions,
     );
+    _publishedSources
+      ..clear()
+      ..addAll(versions);
+    _publishedUntil = now.add(const Duration(minutes: 15));
+    return section;
   }
 
   Future<Set<String>> available(
@@ -242,7 +252,7 @@ class NyaaClient {
         : _absolute(anime, episode);
     final keys = aliases.map(_key).where((s) => s.isNotEmpty).toSet();
     final titles = aliases
-        .map((s) => s.replaceAll(RegExp(r'["|\s]+'), ' ').trim())
+        .map(_searchTitle)
         .where((s) => s.isNotEmpty)
         .toSet()
         .map((s) => '"$s"')
@@ -267,11 +277,30 @@ class NyaaClient {
         return '$titles ${terms.map((s) => '"$s"').join('|')}';
       }
 
+      final published =
+          !movie &&
+              episode.seasonNumber == 1 &&
+              _publishedUntil?.isAfter(DateTime.now()) == true
+          ? _publishedSources[(anime.id, episode.episodeNumber)]
+          : null;
+      for (final release in published ?? const <_Release>[]) {
+        if (release.matches(
+          keys,
+          seasonNumber,
+          episodeNumber,
+          absolute,
+          false,
+          anime.seasonYear,
+        )) {
+          found[release.hash] = release;
+        }
+      }
       final feeds = [
-        _feed(
-          uploader: preferredGroup,
-          query: query({...markers, '$season ', '${season}E01-'}),
-        ),
+        if (found.isEmpty)
+          _feed(
+            uploader: preferredGroup,
+            query: query({...markers, '$season ', '${season}E01-'}),
+          ),
         _feed(
           query: query({
             ...markers,
@@ -285,7 +314,7 @@ class NyaaClient {
       // Chaque recherche peut réussir seule. Ne pas transformer une panne
       // générale en un épisode sans source.
       Exception? failure;
-      var succeeded = false;
+      var succeeded = found.isNotEmpty;
       Future<void> collect(Future<List<_Release>> feed) async {
         try {
           final releases = await feed;
@@ -343,6 +372,15 @@ class NyaaClient {
     );
   }
 }
+
+// Les apostrophes et la ponctuation finale sont souvent absentes du flux.
+// L'identité reste vérifiée avec les alias complets après la recherche.
+String _searchTitle(String name) => name
+    .replaceAll(RegExp("['’]"), '')
+    .replaceAll(RegExp(r'["|\s,!?。，！？]+'), ' ')
+    .trim()
+    .replaceFirst(RegExp(r'\.+$'), '')
+    .trim();
 
 // Ne pas extrapoler une numérotation absolue depuis une fiche incomplète.
 int? _absolute(Anime anime, Episode episode) {

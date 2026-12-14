@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:anima/data/sources/metadata.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,10 +48,188 @@ MetadataClient _client(Object Function(RequestOptions) respond) {
       },
     ),
   );
-  return MetadataClient(dio);
+  return MetadataClient(
+    dio,
+    dispatcher: TestWidgetsFlutterBinding.instance.platformDispatcher,
+  );
+}
+
+const _cdn = 'https://image.tmdb.org/t/p/original';
+
+Future<Uint8List> _png(
+  int width,
+  int height, {
+  bool opaque = false,
+  bool empty = false,
+}) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  if (opaque) canvas.drawColor(const ui.Color(0xff001122), ui.BlendMode.src);
+  if (!empty) {
+    canvas.drawRect(
+      ui.Rect.fromLTWH(1, 1, width * .7, height * .7),
+      ui.Paint()..color = const ui.Color(0xffffffff),
+    );
+  }
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(width, height);
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  picture.dispose();
+  return bytes!.buffer.asUint8List();
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'la capture originale correspond au bon épisode et à la bonne saison',
+    () async {
+      final client = _client(
+        (r) => '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org/tv/77/season/2">
+      <div class="card" data-url="/tv/77/season/2/episode/3"><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/ok.jpg"></div>
+      <div class="card" data-url="/tv/77/season/1/episode/3"><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/no.jpg"></div>''',
+      );
+      expect((await client.season(77, 2))[3]?.image, '$_cdn/ok.jpg');
+    },
+  );
+  group('Logos décodés', () {
+    test(
+      'ani.zip : ni capture, ni mauvaise série, ni mauvais type TVDB',
+      () async {
+        const base = 'https://artworks.thetvdb.com/banners/v4';
+        const clip = '$base/series/12/episodes/clip.png';
+        const valid = '$base/series/12/clearlogo/ok.png';
+        final requests = <String>[];
+        final png = await _png(96, 96, opaque: true);
+        final client = _client((r) {
+          if (r.uri.host == 'api.ani.zip') {
+            return {
+              'mappings': {
+                'anilist_id': 1,
+                'type': 'TV',
+                'thetvdb_id': 12,
+                'themoviedb_id': 77,
+              },
+              'episodes': {
+                '1': {'image': clip, 'seasonNumber': 2, 'episodeNumber': 1},
+              },
+              'images': [
+                for (final url in [
+                  clip,
+                  '$base/series/13/clearlogo/other.png',
+                  '$base/movies/12/clearlogo/film.png',
+                  valid,
+                ])
+                  {'coverType': 'Clearlogo', 'url': url},
+              ],
+            };
+          }
+          if (r.uri.host == 'www.themoviedb.org') return '<html></html>';
+          requests.add(r.path);
+          return png;
+        });
+        expect((await client.artwork('anilist:1', movie: false))?.logo, valid);
+        expect(requests, [valid]);
+      },
+    );
+    const frenchLogo = '$_cdn/fr.png';
+    const poster = '$_cdn/poster.png';
+    const backdrop = '$_cdn/fond.png';
+    final files = <String, Uint8List>{};
+    final fetched = <String>[];
+    late MetadataClient client;
+    setUp(() {
+      files.clear();
+      fetched.clear();
+      client = _client((r) {
+        if (r.uri.host == 'image.tmdb.org') {
+          fetched.add(r.path);
+          return files[r.path] ?? Uint8List(0);
+        }
+        final path = r.uri.path;
+        return '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org$path">
+          <meta property="og:title" content="Voyage">
+          ${switch (path.split('/').last) {
+          'backdrops' => '<li data-image-kind="backdrop" data-image-width="1920" data-image-height="1080" data-image-url="$backdrop"></li>',
+          'posters' => '<li data-image-kind="poster" data-image-width="1000" data-image-height="1500" data-image-url="$poster"></li>',
+          'logos' => files.keys.map((url) => '<li data-image-kind="title_logo" data-language="${url.endsWith('en.png') ? 'en-US' : 'fr-FR'}" data-image-url="$url" data-image-width="1000" data-image-height="500"></li>').join(),
+          _ => '',
+        }}''';
+      });
+    });
+
+    test('classe les fichiers réels et exclut le fond et l’affiche, même déclarés logos', () async {
+      final good = await _png(600, 220);
+      files.addAll({
+        backdrop: good,
+        poster: good,
+        '$_cdn/broken.png': Uint8List.fromList([1, 2, 3]),
+        '$_cdn/opaque.png': await _png(600, 220, opaque: true),
+        '$_cdn/en.png': await _png(1200, 440),
+        frenchLogo: good,
+      });
+      final result = (await client.artwork('tmdb:movie:77', movie: true))!;
+      expect(result.logo, frenchLogo);
+      expect(fetched, isNot(contains(backdrop)));
+      expect(fetched, isNot(contains(poster)));
+    });
+    test(
+      'un petit logo français opaque vertical ou carré reste admissible',
+      () async {
+        for (final height in [16, 36]) {
+          files[frenchLogo] = await _png(16, height, opaque: true);
+          final result = await client.artwork(
+            'tmdb:movie:$height',
+            movie: true,
+          );
+          expect(result?.logo, frenchLogo);
+        }
+      },
+    );
+    test(
+      'à transparence et langue égales, la taille décodée départage les logos',
+      () async {
+        files['$_cdn/tiny.png'] = await _png(18, 9);
+        files[frenchLogo] = await _png(1200, 600);
+        expect(
+          (await client.artwork('tmdb:movie:77', movie: true))?.logo,
+          frenchLogo,
+        );
+      },
+    );
+    test('l’affiche française doit couvrir la taille physique de la fiche', () async {
+      final view =
+          TestWidgetsFlutterBinding.instance.platformDispatcher.views.first;
+      addTearDown(view.resetDevicePixelRatio);
+      final client = _client(
+        (r) =>
+            '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org${r.uri.path}">
+        <li data-image-kind="poster" data-image-width="2000" data-image-height="3000" data-language="en-US" data-image-url="$_cdn/en.jpg"></li>
+        <li data-image-kind="poster" data-image-width="750" data-image-height="1125" data-language="fr-FR" data-image-url="$_cdn/fr.jpg"></li>''',
+      );
+      view.devicePixelRatio = 2;
+      expect(
+        (await client.artwork('tmdb:movie:77', movie: true))?.poster,
+        '$_cdn/fr.jpg',
+      );
+      view.devicePixelRatio = 3;
+      expect(
+        (await client.artwork('tmdb:movie:77', movie: true))?.poster,
+        '$_cdn/en.jpg',
+      );
+    });
+    test('les pixels vides, uniformes et les fichiers illisibles laissent le titre français', () async {
+      files.addAll({
+        '$_cdn/empty.png': await _png(300, 200, empty: true),
+        '$_cdn/solid.png': await _png(300, 200, empty: true, opaque: true),
+        '$_cdn/broken.png': Uint8List.fromList([1, 2, 3]),
+      });
+      final result = (await client.artwork('tmdb:movie:77', movie: true))!;
+      expect(fetched, unorderedEquals(files.keys));
+      expect(result.logo, isNull);
+      expect(result.title, 'Voyage');
+    });
+  });
   test('une limite ani.zip interrompt les autres requêtes de correspondance du lot', () async {
     final dio = Dio();
     var count = 0;

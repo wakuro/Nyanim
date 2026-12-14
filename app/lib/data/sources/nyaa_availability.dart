@@ -107,6 +107,7 @@ Future<HomeSection> _published(
   Pool pool,
   DateTime since,
   DateTime now,
+  Map<(String, int), List<_Release>> versions,
 ) async {
   final singles = feed
       .where(
@@ -164,6 +165,9 @@ Future<HomeSection> _published(
   for (final entry in matches.entries) {
     if (entry.value.length != 1) continue;
     final (id, n) = entry.value.single;
+    if (entry.key.hash.isNotEmpty) {
+      (versions[(id, n)] ??= []).add(entry.key);
+    }
     final date = entry.key.publishedAt!;
     final previous = numbers[id] ?? 0;
     if (n > previous || (n == previous && date.isBefore(dates[id]!))) {
@@ -212,7 +216,7 @@ Iterable<String> _batches(Iterable<_Work> works) sync* {
       if (list.length <= i) continue;
       final entry = list[i];
       if (!seen.add(entry.key)) continue;
-      final term = entry.value.replaceAll(RegExp(r'["|\s]+'), ' ').trim();
+      final term = _searchTitle(entry.value);
       if (term.isEmpty || term.length > 150) continue;
       if (terms.length >= 8 || terms.join('|').length + term.length > 450) {
         yield '${terms.join('|')} vostfr|subfrench';

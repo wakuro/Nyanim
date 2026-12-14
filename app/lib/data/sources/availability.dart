@@ -69,6 +69,7 @@ extension CatalogAvailability on LocalCatalog {
     String episodeId,
     EpisodeSources batch,
   ) async {
+    await _saveVersions(plugin, id, episodeId, batch);
     final versions = batch.candidates.where(hasVostfr);
     if (versions.isEmpty) return;
     final exact = versions.any((s) => !s.flags.contains('unbounded_batch'));
@@ -89,10 +90,14 @@ extension CatalogAvailability on LocalCatalog {
   }) async {
     final api = await _api(plugin);
     Future<bool> check(String target, String episodeId) async {
-      final batch = await api.sources(target, null);
-      if (!batch.candidates.any(hasVostfr)) return false;
-      await _rememberSources(plugin, card.id, episodeId, batch);
-      return true;
+      final batch = await _versions(
+        plugin,
+        card.id,
+        episodeId,
+        () => api.sources(target, null),
+        confirmVostfr: true,
+      );
+      return batch?.candidates.any(hasVostfr) ?? false;
     }
 
     final anilist = card.id.startsWith('anilist:');
@@ -278,21 +283,29 @@ extension CatalogAvailability on LocalCatalog {
     int revision,
   ) async {
     final db = store.db;
-    await (db.delete(db.vostfrProofs)..where(
-          (p) => p.checkedAt.isSmallerThanValue(
-            DateTime.now().toUtc().subtract(_proofLife),
+    await (db.delete(db.cachedVersions)..where(
+          (v) => v.checkedAt.isSmallerThanValue(
+            DateTime.now().toUtc().subtract(_versionLife),
           ),
         ))
         .go();
+    // Garder le repère historique des épisodes vus. Seules les preuves
+    // fraîches de _proofs() peuvent alimenter la découverte ou « À suivre ».
+    await db.customUpdate(
+      '''DELETE FROM vostfr_proofs WHERE checked_at < unixepoch() - ${_proofLife.inSeconds}
+      AND NOT EXISTS (SELECT 1 FROM episode_progress_table p WHERE p.episode_id=vostfr_proofs.episode_id
+      AND p.anime_id=vostfr_proofs.anime_id AND NOT p.is_deleted)''',
+      updates: {db.vostfrProofs},
+    );
     final calendar = sections
         .where((s) => s.key == 'latest_episodes')
         .firstOrNull;
     final regular = sections.where((s) => s.key != 'latest_episodes').toList();
     // Une page manquante ou une réédition ne doit pas écraser le dernier
     // numéro confirmé ni la première date de publication de cet épisode.
-    final previous = (await watchHomeSections().first)
-        .where((s) => s.key == 'latest_episodes')
-        .firstOrNull;
+    final previous = (await _visibleSections(
+      await cache.watchHomeSections().first,
+    )).where((s) => s.key == 'latest_episodes').firstOrNull;
     HomeSection? latest = previous;
     if (calendar != null &&
         (await store.all()).any((p) => p.active && p.isNyaa)) {
@@ -336,6 +349,7 @@ extension CatalogAvailability on LocalCatalog {
     final eligible = (await _verified(regular.expand((s) => s.items)))
         .map((c) => c.id)
         .toSet();
+    final progress = await viewing();
     // Rattraper les tendances écartées sans modifier l'ordre du classement.
     // La grille déduplique ensuite les identifiants si elle relit une page.
     for (final (index, section) in regular.indexed) {
@@ -346,15 +360,18 @@ extension CatalogAvailability on LocalCatalog {
       }.contains(section.key)) {
         continue;
       }
-      final target = section.key == 'top_month' ? 10 : 1;
       final items = {
         for (final c in section.items)
           if (eligible.contains(c.id)) c.id: c,
       };
+      final target = section.key == 'top_month'
+          ? 10
+          : items.length.clamp(1, 20);
       for (
         var page = 2;
         page <= 3 &&
-            items.length < target &&
+            items.values.where((c) => progress[c.id]?.hide(c) != true).length <
+                target &&
             section.items.length >= (section.key == 'top_month' ? 10 : 20);
         page++
       ) {
@@ -382,7 +399,7 @@ extension CatalogAvailability on LocalCatalog {
           airedAt: calendar.airedAt,
         ),
     ]);
-    return visible;
+    return _personalize(visible, progress);
   }
 
   Future<List<ContinueWatchingItem>> _nextEpisodes() async {
@@ -406,25 +423,14 @@ extension CatalogAvailability on LocalCatalog {
           await _optional(
             () => _once(_sourceKey(plugin), ep.id, () async {
               if (!plugin.isNyaa) return _confirmApi(plugin, c, exact: ep);
-              final anime = Anime(
-                id: c.id,
-                canonicalTitle: c.canonicalTitle,
-                titleRomaji: c.titleRomaji,
-                titleEnglish: c.titleEnglish,
-                titleNative: c.titleNative,
-                titleFr: c.titleFr,
-                kind: c.kind,
-                status: c.status,
-                seasonYear: c.seasonYear,
-                numberOfSeasons: 1,
-                episodes: [ep],
+              final anime = _forEpisode(c, ep.episodeNumber);
+              await _versions(
+                plugin,
+                c.id,
+                ep.id,
+                () => _nyaaSources(anime, ep, const Preferences()),
+                confirmVostfr: true,
               );
-              final sources = await _nyaaSources(
-                anime,
-                ep,
-                const Preferences(),
-              );
-              await _rememberSources(plugin, c.id, ep.id, sources);
             }),
           );
         }

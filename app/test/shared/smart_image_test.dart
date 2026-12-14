@@ -18,6 +18,34 @@ import 'package:anima/shared/widgets/media/smart_image.dart';
 /// remaniement du widget : d'où ces mesures.
 void main() {
   testWidgets(
+    'une grande affiche Retina remonte à l’original avec aperçu temporaire',
+    (t) async {
+      t.view.physicalSize = const Size(1800, 2700);
+      t.view.devicePixelRatio = 3;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Center(
+            child: SizedBox(
+              width: 300,
+              height: 450,
+              child: SmartImage(
+                url: 'https://image.tmdb.org/t/p/w342/poster.jpg',
+              ),
+            ),
+          ),
+        ),
+      );
+      final images = t.widgetList<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      expect(images.first.imageUrl, endsWith('/original/poster.jpg'));
+      expect(images.first.memCacheWidth, 900);
+      expect(images.last.imageUrl, endsWith('/w342/poster.jpg'));
+    },
+  );
+  testWidgets(
     'le fond conserve l’original sur disque et décode selon la fenêtre',
     (t) async {
       t.view.physicalSize = const Size(2400, 1400);
@@ -97,7 +125,10 @@ void main() {
         ),
       ),
     );
-    return tester.widget<CachedNetworkImage>(find.byType(CachedNetworkImage));
+    // L’aperçu éventuel est un descendant de l’image principale.
+    return tester.widget<CachedNetworkImage>(
+      find.byType(CachedNetworkImage).first,
+    );
   }
 
   testWidgets('la vignette du planning ne décode pas une affiche entière', (

@@ -8,6 +8,7 @@ import '../../../domain/entities/episode.dart';
 import '../../../domain/entities/continue_watching.dart';
 import '../../../domain/entities/simulcast_entry.dart';
 import '../../../domain/repositories/catalog_repository.dart';
+import '../catalog_edits.dart';
 import '../database.dart';
 
 part 'catalog_cache_dao.g.dart';
@@ -42,6 +43,14 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
   String? _summary(CachedAnime a) =>
       _french() ? a.synopsisFr ?? a.synopsis : a.synopsis;
 
+  static bool _public(String id) =>
+      id.startsWith('tmdb:') || id.startsWith('anilist:');
+
+  // Après migration, les anciens logos automatiques ne sont pas encore
+  // vérifiés. Seul l'enrichissement (ou un choix explicite) lève le doute.
+  static String? _logo(CachedAnime row) =>
+      _public(row.id) && row.artworkAt == null ? null : row.logoImageUrl;
+
   // ── Écriture ──────────────────────────────────────────────────────────
 
   /// Fusionne des vignettes sans écraser ce qu'une fiche complète a déjà
@@ -55,6 +64,7 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
 
     // Les vignettes de recherche et du planning peuvent être partielles.
     final ids = cards.map((c) => c.id).toList();
+    final edits = await catalogEdits(attachedDatabase.profileKey, ids.toSet());
     final existing = {
       for (final row in await (select(
         cachedAnimes,
@@ -65,11 +75,12 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
     // Une carte de fournisseur reste partielle, même avec banner_uhd=false.
     // Une fiche complète peut déjà contenir les choix locaux de l'utilisateur.
     bool complete(String id) =>
-        (id.startsWith('tmdb:') || id.startsWith('anilist:')) &&
-        existing[id]?.episodeCount != null;
+        _public(id) && existing[id]?.episodeCount != null;
+    bool enriched(String id) => _public(id) && existing[id]?.artworkAt != null;
     bool keepBanner(AnimeCard c) =>
         existing[c.id]?.bannerImageUrl != null &&
         (complete(c.id) ||
+            enriched(c.id) ||
             (existing[c.id]?.bannerPixels != null &&
                 (existing[c.id]?.uhdBannerUrl != null || c.bannerUhd != true)));
     await batch((b) {
@@ -93,7 +104,8 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
                 ? const Value.absent()
                 : Value.absentIfNull(c.titleFr),
             coverImageUrl:
-                complete(c.id) && existing[c.id]?.coverImageUrl != null
+                (complete(c.id) || enriched(c.id)) &&
+                    existing[c.id]?.coverImageUrl != null
                 ? const Value.absent()
                 : Value.absentIfNull(c.coverImageUrl),
             bannerImageUrl: keepBanner(c)
@@ -112,16 +124,28 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
             durationMinutes: c.bannerUhd == null
                 ? Value.absentIfNull(c.durationMinutes)
                 : Value(c.durationMinutes),
-            logoImageUrl: complete(c.id) && existing[c.id]?.logoImageUrl != null
+            logoImageUrl:
+                enriched(c.id) ||
+                    (complete(c.id) && existing[c.id]?.logoImageUrl != null)
                 ? const Value.absent()
                 : c.bannerUhd == null
                 ? Value.absentIfNull(c.logoImageUrl)
                 : Value(c.logoImageUrl),
-            colorHex: Value(c.colorHex),
-            kind: Value(c.kind),
-            status: Value(c.status),
-            seasonYear: Value(c.seasonYear),
-            averageScore: c.bannerUhd == null
+            colorHex: edits[c.id]?['color_hex'] != null
+                ? const Value.absent()
+                : Value(c.colorHex),
+            kind: edits[c.id]?['kind'] != null
+                ? const Value.absent()
+                : Value(c.kind),
+            status: edits[c.id]?['status'] != null
+                ? const Value.absent()
+                : Value(c.status),
+            seasonYear: edits[c.id]?['season_year'] != null
+                ? const Value.absent()
+                : Value(c.seasonYear),
+            averageScore: edits[c.id]?['average_score'] != null
+                ? const Value.absent()
+                : c.bannerUhd == null
                 ? Value.absentIfNull(c.averageScore)
                 : Value(c.averageScore),
             cachedAt: Value(now),
@@ -130,13 +154,20 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
                 : c.bannerUhd == null
                 ? Value.absentIfNull(c.synopsis)
                 : Value(c.synopsis),
-            genresCsv: Value(
-              c.genres.isEmpty
-                  ? (existing[c.id]?.genresCsv ?? '')
-                  : c.genres.join(_sep),
-            ),
+            genresCsv: edits[c.id]?['genres'] != null
+                ? const Value.absent()
+                : Value(
+                    c.genres.isEmpty
+                        ? (existing[c.id]?.genresCsv ?? '')
+                        : c.genres.join(_sep),
+                  ),
             // Le nombre local sert à vérifier l'intégrité de la fiche hors ligne.
-            numberOfEpisodes: Value.absentIfNull(c.episodeCount),
+            numberOfEpisodes: Value.absentIfNull(
+              switch (edits[c.id]?['number_of_episodes']) {
+                final int total => total,
+                _ => c.episodeCount,
+              },
+            ),
           ),
       ]);
     });
@@ -145,8 +176,7 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
   /// Enregistre une fiche complète : l'œuvre et tous ses épisodes.
   Future<void> upsertAnime(Anime anime, {AnimeOverride? edit}) async {
     final now = DateTime.now().toUtc();
-    final public =
-        anime.id.startsWith('anilist:') || anime.id.startsWith('tmdb:');
+    final public = _public(anime.id);
     final old = public
         ? await (select(
             cachedAnimes,
@@ -184,7 +214,12 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
           synopsisFr: Value.absentIfNull(edit?.synopsis),
           studiosCsv: Value(anime.studios.join(_sep)),
           genresCsv: Value(anime.genres.join(_sep)),
-          coverImageUrl: Value(anime.coverImageUrl),
+          coverImageUrl: Value(
+            edit?.coverImageUrl ??
+                (old?.artworkAt != null ? old?.coverImageUrl : null) ??
+                anime.coverImageUrl ??
+                old?.coverImageUrl,
+          ),
           bannerImageUrl: keepBanner
               ? const Value.absent()
               : Value(anime.bannerImageUrl),
@@ -195,7 +230,16 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
           durationMinutes: Value.absentIfNull(
             anime.episodeRunTime.where((n) => n > 0).firstOrNull,
           ),
-          logoImageUrl: Value(anime.logoImageUrl ?? old?.logoImageUrl),
+          logoImageUrl: Value(
+            edit?.logoImageUrl ??
+                (old?.artworkAt != null
+                    ? old?.logoImageUrl
+                    : anime.logoImageUrl ?? old?.logoImageUrl),
+          ),
+          artworkAt:
+              public && old?.artworkAt == null && edit?.logoImageUrl != null
+              ? Value(DateTime.fromMillisecondsSinceEpoch(0, isUtc: true))
+              : const Value.absent(),
           colorHex: Value(anime.colorHex),
           kind: Value(anime.kind),
           status: Value(anime.status),
@@ -306,6 +350,8 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
       readsFrom: {
         cachedHomeSections,
         cachedAnimes,
+        episodeProgressTable,
+        attachedDatabase.animeStates,
         attachedDatabase.sourcePlugins,
         attachedDatabase.vostfrProofs,
       },
@@ -373,6 +419,29 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
     return row == null ? null : _toCard(row);
   }
 
+  /// La même capture peut être déjà connue sous une autre taille CDN.
+  Future<bool> isEpisodeImage(String id, String url) async {
+    final file = url.startsWith('https://image.tmdb.org/t/p/original/')
+        ? url.split('/').last
+        : null;
+    final query = selectOnly(cachedEpisodes)
+      ..addColumns([cachedEpisodes.id])
+      ..where(
+        cachedEpisodes.animeId.equals(id) &
+            (file == null
+                ? cachedEpisodes.stillImageUrl.equals(url) |
+                      cachedEpisodes.thumbnailUrl.equals(url)
+                : cachedEpisodes.stillImageUrl.like(
+                        'https://image.tmdb.org/t/p/%/$file',
+                      ) |
+                      cachedEpisodes.thumbnailUrl.like(
+                        'https://image.tmdb.org/t/p/%/$file',
+                      )),
+      )
+      ..limit(1);
+    return await query.getSingleOrNull() != null;
+  }
+
   /// La progression reste celle de l'outbox locale, jamais celle de ce cache.
   Future<Anime?> getAnime(
     String id, {
@@ -418,7 +487,7 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
       coverImageUrl: a.coverImageUrl,
       bannerImageUrl: a.bannerImageUrl,
       bannerUhd: a.uhdBannerUrl != null && a.uhdBannerUrl == a.bannerImageUrl,
-      logoImageUrl: a.logoImageUrl,
+      logoImageUrl: _logo(a),
       colorHex: a.colorHex,
       seasonYear: a.seasonYear,
       seasonName: a.seasonName,
@@ -463,12 +532,7 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
             stillImageUrl: e.stillImageUrl,
             synopsis: e.synopsis,
             overview: e.overview,
-            overviewFr:
-                original ||
-                    _french() ||
-                    !(id.startsWith('anilist:') || id.startsWith('tmdb:'))
-                ? e.overviewFr
-                : null,
+            overviewFr: e.overviewFr,
             tmdbVoteAverage: e.tmdbVoteAverage,
             tmdbVoteCount: e.tmdbVoteCount,
             durationSeconds: e.durationSeconds,
@@ -502,11 +566,11 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
                   ),
                 ])
                 ..addColumns([cachedEpisodes.durationSeconds])
-                ..where(
-                  progress.animeId.isIn(ids) & progress.isDeleted.equals(false),
-                ))
+                ..where(progress.animeId.isIn(ids)))
               .get();
       final completed = <String, int>{};
+      final seen = <String, Set<int>>{};
+      final firstKnown = <String, int>{};
       final started = <String>{};
       for (final data in rows) {
         final row = data.readTable(progress);
@@ -514,16 +578,31 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
         if (!row.episodeId.startsWith(prefix)) continue;
         final n = int.tryParse(row.episodeId.substring(prefix.length));
         if (n == null || n <= 0) continue;
+        firstKnown.update(
+          row.animeId,
+          (old) => old < n ? old : n,
+          ifAbsent: () => n,
+        );
+        if (row.isDeleted) continue;
         final duration =
             row.durationSeconds ??
             data.read(cachedEpisodes.durationSeconds) ??
             0;
         if (row.isCompleted ||
             (duration > 0 && row.progressSeconds / duration > 0.92)) {
-          if (n > (completed[row.animeId] ?? 0)) completed[row.animeId] = n;
+          (seen[row.animeId] ??= {}).add(n);
         } else if (row.progressSeconds > 0) {
           started.add(row.episodeId);
         }
+      }
+      // Un historique importé peut commencer en cours de saison. À partir du
+      // premier numéro connu, ne jamais franchir un trou ou un vu annulé.
+      for (final entry in seen.entries) {
+        var next = firstKnown[entry.key]!;
+        while (entry.value.contains(next)) {
+          next++;
+        }
+        completed[entry.key] = next - 1;
       }
       final tracked = await (select(
         states,
@@ -533,7 +612,8 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
             state.status == 'dropped' ||
             state.status == 'on_hold') {
           completed.remove(state.animeId);
-        } else if (state.episodesWatched > 0) {
+        } else if (state.episodesWatched > 0 &&
+            !firstKnown.containsKey(state.animeId)) {
           completed.putIfAbsent(state.animeId, () => state.episodesWatched);
         }
       }
@@ -639,13 +719,8 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
             durationSeconds: duration,
             updatedAt: progress.updatedAt,
             episodeTitle: episode.titleFr ?? episode.title,
-            // `still_image_url` (l'image d'épisode TMDB) en second : elle est
-            // renseignée pour la quasi-totalité des épisodes, là où
-            // `thumbnail_url` ne l'est presque jamais. Sans ce repli, la tuile
-            // « reprendre » retombait aussitôt sur le bandeau de l'œuvre, et
-            // l'image propre à l'épisode — pourtant en cache — ne s'affichait
-            // jamais.
-            thumbnailUrl: episode.thumbnailUrl ?? episode.stillImageUrl,
+            // Privilégier la vignette HD de l'épisode à l'ancien aperçu.
+            thumbnailUrl: episode.stillImageUrl ?? episode.thumbnailUrl,
             bannerImageUrl: anime.bannerImageUrl,
             coverImageUrl: anime.coverImageUrl,
             colorHex: anime.colorHex,
@@ -739,7 +814,7 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
     bannerUhd:
         row.uhdBannerUrl != null && row.bannerImageUrl == row.uhdBannerUrl,
     durationMinutes: row.durationMinutes,
-    logoImageUrl: row.logoImageUrl,
+    logoImageUrl: _logo(row),
     colorHex: row.colorHex,
     kind: row.kind,
     status: row.status,
@@ -747,6 +822,8 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
     averageScore: scoreOnTen(row.averageScore),
     synopsis: _summary(row),
     genres: _split(row.genresCsv),
-    episodeCount: row.numberOfEpisodes ?? row.episodeCount,
+    episodeCount:
+        row.numberOfEpisodes ??
+        (row.status == 'finished' ? row.episodeCount : null),
   );
 }

@@ -6,6 +6,7 @@ import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'catalog_edits.dart';
 import 'daos/anime_state_dao.dart';
 import 'daos/catalog_cache_dao.dart';
 import 'daos/episode_progress_dao.dart';
@@ -223,6 +224,22 @@ class VostfrProofs extends Table {
   Set<Column> get primaryKey => {source, animeId, episodeId};
 }
 
+/// Versions de lecture du profil. Aucune URL de session ni donnée synchronisée.
+class CachedVersions extends Table {
+  TextColumn get source => text()();
+  TextColumn get animeId => text()();
+  TextColumn get episodeId => text()();
+  TextColumn get target => text()();
+  IntColumn get season => integer().nullable()();
+  IntColumn get number => integer().nullable()();
+  IntColumn get absolute => integer().nullable()();
+  TextColumn get candidates => text()();
+  DateTimeColumn get checkedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {animeId, episodeId, source};
+}
+
 /// Correspondances de catalogue privées, jamais incluses dans l'outbox.
 class SourceAliases extends Table {
   TextColumn get instance => text()();
@@ -259,17 +276,22 @@ class WatchedSessions extends Table {
     CachedSeasons,
     CachedHomeSections,
     VostfrProofs,
+    CachedVersions,
   ],
   daos: [AnimeStateDao, EpisodeProgressDao, SyncOutboxDao, CatalogCacheDao],
 )
 class AppDatabase extends _$AppDatabase {
   /// La connexion choisit le fichier du compte ou le fichier de démonstration.
-  AppDatabase({required String fileName}) : super(_openConnection(fileName));
-  AppDatabase.inMemory() : super(NativeDatabase.memory());
-  AppDatabase.forTesting(super.executor);
+  AppDatabase({required String fileName})
+    : profileKey = fileName,
+      super(_openConnection(fileName));
+  AppDatabase.inMemory({this.profileKey}) : super(NativeDatabase.memory());
+  AppDatabase.forTesting(super.executor, {this.profileKey});
+
+  final String? profileKey;
 
   @override
-  int get schemaVersion => 12;
+  int get schemaVersion => 13;
 
   /// Les anciennes migrations du cache étaient additives. Lire le schéma
   /// réel permet aussi de reprendre une migration interrompue.
@@ -312,6 +334,30 @@ class AppDatabase extends _$AppDatabase {
         await _migratePortableKeys();
         // Les révisions portables ne partagent pas le compteur historique.
         await customStatement('UPDATE sync_cursor SET next_sync_token = NULL');
+      }
+      if (from < 13) {
+        await m.createTable(cachedVersions);
+        // En v12, faute de total AniList, la fiche recopiait le nombre
+        // diffusé. Garder episode_count pour l'intégrité de la fiche locale.
+        final rows = await customSelect('''SELECT id FROM cached_animes
+          WHERE id LIKE 'anilist:%' AND status IN ('releasing','hiatus')
+          AND number_of_episodes = episode_count''').get();
+        final ids = rows.map((r) => r.read<String>('id'));
+        final edits = await catalogEdits(profileKey, ids);
+        for (final id in ids) {
+          if (edits[id]?['number_of_episodes'] is int) continue;
+          await customStatement(
+            'UPDATE cached_seasons SET episode_count = NULL WHERE anime_id = ? AND episode_count = (SELECT episode_count FROM cached_animes WHERE id = ?)',
+            [id, id],
+          );
+          await customStatement(
+            'UPDATE cached_animes SET number_of_episodes = NULL WHERE id = ?',
+            [id],
+          );
+        }
+        await customStatement(
+          "UPDATE cached_animes SET artwork_at = NULL WHERE id LIKE 'anilist:%' OR id LIKE 'tmdb:%'",
+        );
       }
     }),
   );

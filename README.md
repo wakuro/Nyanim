@@ -236,7 +236,8 @@ déclenche un `_hydrate_missing_episodes` best-effort (TMDB → DB → re-lectur
 fallback Nyaa 2 pages — la fiche n'est plus « bide », même en plein backfill Nyaa
 (la cartographie historique Nyaa reste lente, l'hydratation TMDB est instantanée).
 Côté app `episode_tile` affiche le `still` prioritaire sur `thumbnail`,
-la note `★ x.x (n)`, la date `JJ/MM/AAAA` et le synopsis épisode (2 lignes),
+la note `★ x.x (n)`, la date `JJ/MM/AAAA` et le résumé de l'épisode en français
+(deux lignes, masqué si la traduction manque),
 le header fiche montre le `tagline` italic et les badges
 `tagline`/`vote_count`/`networks`/`number_of_episodes`. Cache drift
 `CachedAnimes` passé en `schemaVersion 5` (colonnes `tagline`/`homepage`…

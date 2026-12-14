@@ -59,7 +59,6 @@ const _hydrationAttempts = 15;
 class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   int? _season;
   Timer? _hydrationTimer;
-  Timer? _hoverTimer;
   Timer? _scrollTimer;
   int? _visibleEpisode;
   int? _pendingEpisode;
@@ -69,7 +68,6 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   @override
   void dispose() {
     _hydrationTimer?.cancel();
-    _hoverTimer?.cancel();
     _scrollTimer?.cancel();
     super.dispose();
   }
@@ -100,7 +98,9 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => EscapeBack(child: _body(context));
+
+  Widget _body(BuildContext context) {
     final p = context.palette;
     final gutter = _gutter(context);
     final result = ref.watch(animeDetailProvider(widget.animeId));
@@ -144,7 +144,7 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
             : null) ??
         result.valueOrNull ??
         ref.watch(recentDetailsProvider)[widget.animeId] ??
-        ((cached?.episodeCount ?? 0) > 0
+        (cached != null
             ? ref.watch(storedDetailProvider(widget.animeId)).valueOrNull
             : null);
 
@@ -185,7 +185,11 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
     final banner = public
         ? cached?.bannerImageUrl ?? detail?.bannerImageUrl
         : detail?.bannerImageUrl ?? cached?.bannerImageUrl;
-    final cover = detail?.coverImageUrl ?? cached?.coverImageUrl;
+    final cover = public
+        ? storedCard?.coverImageUrl ??
+              detail?.coverImageUrl ??
+              cached?.coverImageUrl
+        : detail?.coverImageUrl ?? cached?.coverImageUrl;
     final tone = animeTone(p, detail?.colorHex ?? cached?.colorHex);
 
     final seasons = detail?.seasons ?? const <AnimeSeasonInfo>[];
@@ -205,8 +209,17 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
           ..sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
 
     final resume = _nextEpisode(allEpisodes, progress);
-    if (fresh != null && resume != null && local.hasValue && !widget.autoplay) {
-      ref.watch(warmEpisodeProvider((fresh, resume)));
+    final prepare =
+        detail != null &&
+        !widget.autoplay &&
+        ModalRoute.isCurrentOf(context) != false;
+    if (prepare && resume != null) {
+      ref.watch(warmEpisodeProvider((detail, resume, 0)).select((_) => null));
+      if (!isMovieKind(detail.kind)) {
+        ref.watch(
+          warmSeasonProvider((detail, activeSeason)).select((_) => null),
+        );
+      }
     }
     if (widget.autoplay &&
         !_playRequested &&
@@ -359,7 +372,7 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                             .floor();
                     final first =
                         episodes[(row * columns).clamp(0, episodes.length - 1)];
-                    final target = first.overviewFr == null
+                    final target = first.frenchSummary == null
                         ? first.episodeNumber
                         : null;
                     if (target != _pendingEpisode) {
@@ -386,35 +399,46 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                     // La saison affichée, pas toute l'œuvre : « marquer
                     // vu jusqu'ici » porte sur ce qu'on a sous les yeux.
                     siblings: episodes,
-                    child: MouseRegion(
-                      onEnter: (_) {
-                        _hoverTimer?.cancel();
-                        _hoverTimer = Timer(
-                          const Duration(milliseconds: 220),
-                          () {
-                            if (mounted &&
-                                fresh != null &&
-                                fresh.id == widget.animeId) {
-                              ref.read(
-                                warmEpisodeProvider((fresh, episodes[i])),
-                              );
-                            }
+                    child: Consumer(
+                      builder: (context, ref, _) {
+                        final episode = episodes[i];
+                        final provider = warmEpisodeProvider((
+                          detail,
+                          episode,
+                          episode.id == resume?.id ? 0 : 1,
+                        ));
+                        var sources = prepare ? ref.watch(provider) : null;
+                        if (sources?.isLoading == true) {
+                          final cachedCount = ref
+                              .watch(
+                                cachedSourceCountProvider((
+                                  detail.id,
+                                  episode.id,
+                                )),
+                              )
+                              .valueOrNull;
+                          if (cachedCount != null) {
+                            sources = AsyncData(cachedCount);
+                          }
+                        }
+                        return EpisodeTile(
+                          sources: sources,
+                          onRetry: () {
+                            ref.read(sourceQueueProvider).retry(episode.id);
+                            ref.invalidate(provider);
                           },
+                          episode: episodes[i],
+                          progress: progress[episodes[i].id],
+                          tone: tone,
+                          onPlay: () => context.go(
+                            '/player/${episodes[i].id}?animeId=${widget.animeId}',
+                          ),
+                          onChangeSource: () => context.go(
+                            '/player/${episodes[i].id}'
+                            '?animeId=${widget.animeId}&sources=1',
+                          ),
                         );
                       },
-                      onExit: (_) => _hoverTimer?.cancel(),
-                      child: EpisodeTile(
-                        episode: episodes[i],
-                        progress: progress[episodes[i].id],
-                        tone: tone,
-                        onPlay: () => context.go(
-                          '/player/${episodes[i].id}?animeId=${widget.animeId}',
-                        ),
-                        onChangeSource: () => context.go(
-                          '/player/${episodes[i].id}'
-                          '?animeId=${widget.animeId}&sources=1',
-                        ),
-                      ),
                     ),
                   );
                   if (columns == 1) {
@@ -497,7 +521,7 @@ class _Back extends StatelessWidget {
   Widget build(BuildContext context) => ClayIconButton(
     icon: Icons.arrow_back_rounded,
     tooltip: 'Retour',
-    onPressed: () => context.canPop() ? context.pop() : context.go('/home'),
+    onPressed: () => pageBack(context),
   );
 }
 
@@ -694,7 +718,9 @@ class _Header extends ConsumerWidget {
     );
     final logo = ArtworkScope.url(
       context,
-      detail?.logoImageUrl ?? fallbackCard?.logoImageUrl,
+      fallbackCard != null && publicWork(fallbackCard!.id)
+          ? fallbackCard!.logoImageUrl
+          : detail?.logoImageUrl ?? fallbackCard?.logoImageUrl,
     );
     final genres = detail?.genres ?? fallbackCard?.genres ?? const <String>[];
     final information = Column(
@@ -777,64 +803,78 @@ class _Header extends ConsumerWidget {
     // est borné : le texte long continue sur le fond uni de la page.
     return Stack(
       children: [
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: compact ? 350 : 600,
-          child: SpatialStage(
-            enabled: !compact,
-            // Le bandeau glisse au pointeur : sans découpe il se peint hors de
-            // son cadre, par-dessus le fond de l'application. Une pile ne
-            // rattrape pas ce débordement — elle ne surveille que ses enfants
-            // positionnés, pas ceux qu'une transformation déplace à la peinture.
-            child: ClipRect(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ParallaxLayer(
-                    depth: Depth.background,
-                    invert: true,
-                    // Une couche qui bouge a besoin de marge : à l'échelle
-                    // exacte, le moindre décalage découvrirait le vide sur le
-                    // bord opposé.
-                    child: Transform.scale(
-                      scale: 1.06,
-                      child: SmartImage(
-                        url: bannerUrl ?? coverUrl,
-                        backdrop: bannerUrl != null,
-                        tone: tone,
-                        alignment: Alignment.topCenter,
-                      ),
-                    ),
-                  ),
-                  // Le voile atteint le fond opaque avant le bas du bandeau, et
-                  // s'y tient. En montant jusqu'à la dernière ligne, il laissait
-                  // l'image transparaître à 1 ou 2 % sur les derniers cent
-                  // cinquante pixels : assez peu pour passer pour un défaut de
-                  // rendu, assez pour qu'un bandeau clair fasse un halo là où la
-                  // page commence.
-                  IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            p.canvas.withValues(alpha: 0.80),
-                            p.canvas.withValues(alpha: compact ? 0.62 : 0.52),
-                            p.canvas.withValues(alpha: 0.92),
-                            p.canvas,
-                            p.canvas,
-                          ],
-                          stops: (bannerUrl?.trim().isNotEmpty ?? false)
-                              ? const [0.0, 0.46, 0.82, 0.95, 1.0]
-                              : const [0.0, 0.28, 0.70, 0.86, 1.0],
+        // La pile prend la hauteur du texte. Un décor de hauteur fixe serait
+        // coupé au milieu du fondu sur les fiches courtes, sous les genres.
+        Positioned.fill(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              height: compact ? 350 : 600,
+              width: double.infinity,
+              child: SpatialStage(
+                enabled: !compact,
+                // Le bandeau glisse au pointeur : sans découpe il se peint hors de
+                // son cadre, par-dessus le fond de l'application. Une pile ne
+                // rattrape pas ce débordement — elle ne surveille que ses enfants
+                // positionnés, pas ceux qu'une transformation déplace à la peinture.
+                child: ClipRect(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Garder le bord de l'image sous la partie déjà opaque du
+                      // voile, y compris entre deux pixels physiques au défilement.
+                      Positioned.fill(
+                        bottom: 2,
+                        child: ClipRect(
+                          child: ParallaxLayer(
+                            depth: Depth.background,
+                            invert: true,
+                            // Une couche qui bouge a besoin de marge : à l'échelle
+                            // exacte, le moindre décalage découvrirait le vide sur le
+                            // bord opposé.
+                            child: Transform.scale(
+                              scale: 1.06,
+                              child: SmartImage(
+                                url: bannerUrl ?? coverUrl,
+                                backdrop: bannerUrl != null,
+                                tone: tone,
+                                alignment: Alignment.topCenter,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      // Le voile atteint le fond opaque avant le bas du bandeau, et
+                      // s'y tient. En montant jusqu'à la dernière ligne, il laissait
+                      // l'image transparaître à 1 ou 2 % sur les derniers cent
+                      // cinquante pixels : assez peu pour passer pour un défaut de
+                      // rendu, assez pour qu'un bandeau clair fasse un halo là où la
+                      // page commence.
+                      IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                p.canvas.withValues(alpha: 0.80),
+                                p.canvas.withValues(
+                                  alpha: compact ? 0.62 : 0.52,
+                                ),
+                                p.canvas.withValues(alpha: 0.92),
+                                p.canvas,
+                                p.canvas,
+                              ],
+                              stops: (bannerUrl?.trim().isNotEmpty ?? false)
+                                  ? const [0.0, 0.46, 0.82, 0.95, 1.0]
+                                  : const [0.0, 0.28, 0.70, 0.86, 1.0],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

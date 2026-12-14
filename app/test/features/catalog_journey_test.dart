@@ -14,6 +14,8 @@ import 'package:anima/features/catalog/catalog_screen.dart';
 import 'package:anima/features/catalog/menus/episode_menu.dart';
 import 'package:anima/features/catalog/widgets/episode_tile.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
+import 'package:anima/shared/widgets/spatial/spatial_stage.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:anima/shared/widgets/menu/context_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -52,14 +54,81 @@ void main() {
   late _Catalog catalog;
   setUp(() => catalog = _Catalog());
 
+  test('résumés courts et faux amis anglais', () {
+    expect(frenchEpisodeSummary('Défi relevé !'), 'Défi relevé !');
+    expect(frenchEpisodeSummary('His son is on a mission.'), isNull);
+    expect(frenchEpisodeSummary('Son Goku returns.'), isNull);
+    expect(frenchEpisodeSummary('Son Goku saves everyone.'), isNull);
+    expect(frenchEpisodeSummary('A shocking development!'), isNull);
+    expect(frenchEpisodeSummary('A sudden movement!'), isNull);
+    expect(frenchEpisodeSummary('Un nuevo comienzo.'), isNull);
+    expect(
+      frenchEpisodeSummary('Son rêve se réalise.'),
+      'Son rêve se réalise.',
+    );
+    expect(
+      frenchEpisodeSummary('Yuji rentre chez lui.'),
+      'Yuji rentre chez lui.',
+    );
+  });
+
+  testWidgets(
+    'résumés : français uniquement, y compris avec un repli TMDB anglais',
+    (t) async {
+      for (final text in [
+        null,
+        '   ',
+        'The crew returns to the island.',
+        'His son must face the truth.',
+        'Un joven descubre que su vida ha cambiado.',
+        '旅が始まります。',
+        'Les marins reprennent la mer.',
+      ]) {
+        await t.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 350,
+                child: EpisodeTile(
+                  episode: Episode(
+                    id: 'episode',
+                    seasonNumber: 1,
+                    episodeNumber: 1,
+                    overviewFr: text,
+                    overview: 'The crew travels.',
+                    synopsis: 'They travel.',
+                  ),
+                  tone: Colors.blue,
+                  onPlay: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.text('The crew travels.'), findsNothing);
+        expect(find.text('They travel.'), findsNothing);
+        if (text != null) {
+          expect(
+            find.text(text),
+            text.startsWith('Les') ? findsOneWidget : findsNothing,
+          );
+        }
+      }
+    },
+  );
+
   Widget app(
     Widget child, {
     AnimeCard? cache,
     ThemeData? theme,
     double scale = 1,
+    bool animate = false,
+    List<Override> extra = const [],
     Stream<Map<String, UserEpisodeProgress>>? progress,
   }) => ProviderScope(
     overrides: [
+      ...extra,
       catalogRepositoryProvider.overrideWithValue(catalog),
       cachedCardProvider('a').overrideWith((_) => Stream.value(cache)),
       animeStateProvider('a').overrideWith((_) => Stream.value(null)),
@@ -73,7 +142,7 @@ void main() {
           data: MediaQueryData(
             size: scale == 1 ? const Size(1200, 900) : const Size(320, 640),
             textScaler: TextScaler.linear(scale),
-            disableAnimations: true,
+            disableAnimations: !animate,
           ),
           child: child,
         ),
@@ -81,6 +150,39 @@ void main() {
     ),
   );
 
+  testWidgets(
+    'la fiche résout les tuiles sans survol et permet de relancer une panne',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1240, 1200));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      when(() => catalog.getAnime('a'))
+          .thenAnswer((_) async => const Result.ok(_series));
+      final gate = Completer<int?>();
+      var attempts = 0;
+      await t.pumpWidget(
+        app(
+          const CatalogScreen(animeId: 'a'),
+          extra: [
+            warmEpisodeProvider.overrideWith((ref, pair) async {
+              if (pair.$2.id == 'e1') return gate.future;
+              if (++attempts == 1) throw AppFailure.network('Hors ligne');
+              return 0;
+            }),
+          ],
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('RECHERCHE…'), findsOneWidget);
+      expect(find.text('3 SOURCES'), findsNothing);
+      gate.complete(4);
+      await t.pumpAndSettle();
+      expect(find.text('4 SOURCES'), findsOneWidget);
+      await t.tap(find.text('RÉESSAYER'));
+      await t.pumpAndSettle();
+      expect(find.text('AUCUNE SOURCE'), findsOneWidget);
+      expect(attempts, 2);
+    },
+  );
   testWidgets(
     'la réouverture conserve les épisodes si le réseau tarde puis échoue',
     (t) async {
@@ -161,10 +263,53 @@ void main() {
         final backdrop = find.byWidgetPredicate(
           (w) => w is SmartImage && w.url == 'demo://mer',
         );
-        expect(t.getSize(backdrop).height, compact ? 350 : 600);
+        expect(
+          t.getSize(backdrop).height,
+          lessThanOrEqualTo(compact ? 350 : 600),
+        );
       },
     );
   }
+
+  testWidgets(
+    'le fondu tient dans la fiche courte pendant le défilement et la parallaxe',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1280, 570));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      when(() => catalog.getAnime('a'))
+          .thenAnswer((_) async => const Result.ok(_series));
+      await t.pumpWidget(
+        app(
+          const CatalogScreen(animeId: 'a'),
+          animate: true,
+          cache: const AnimeCard(
+            id: 'a',
+            canonicalTitle: 'Mer',
+            kind: 'tv',
+            status: 'releasing',
+            bannerImageUrl: 'demo://mer',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      final stage = find.byType(SpatialStage);
+      final scroll = t
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      for (final offset in [0.0, 30.25, 85.75]) {
+        scroll.jumpTo(offset);
+        await t.pump();
+        await mouse.moveTo(Offset(1250, 100 + offset));
+        await t.pumpAndSettle();
+        final rect = t.getRect(stage);
+        expect(rect.bottom, lessThan(t.getTopLeft(find.text('Épisodes')).dy));
+        expect(rect.top, closeTo(-offset, .01));
+      }
+    },
+  );
 
   testWidgets('Note lisible sur les quatre palettes en clair et sombre', (
     t,
@@ -260,6 +405,54 @@ void main() {
         reason: 'Les versions Nyaa sont recherchées à la demande.',
       );
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Échap ferme d’abord la boîte puis revient à la grille ou à l’accueil',
+    (t) async {
+      final router = GoRouter(
+        initialLocation: '/home',
+        routes: [
+          GoRoute(path: '/home', builder: (_, _) => const Text('Accueil')),
+          GoRoute(path: '/grid', builder: (_, _) => const Text('Grille')),
+          GoRoute(
+            path: '/catalog/a',
+            builder: (_, _) =>
+                const Scaffold(body: CatalogScreen(animeId: 'a')),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      when(() => catalog.getAnime('a'))
+          .thenAnswer((_) async => const Result.ok(_series));
+      await t.pumpWidget(
+        app(MaterialApp.router(theme: AppTheme.dark(), routerConfig: router)),
+      );
+      await t.pumpAndSettle();
+      router.go('/grid');
+      await t.pumpAndSettle();
+      router.push<void>('/catalog/a');
+      await t.pumpAndSettle();
+      showDialog<void>(
+        context: t.element(find.byType(CatalogScreen)),
+        builder: (_) => const AlertDialog(title: Text('Options')),
+      );
+      await t.pumpAndSettle();
+      Future<void> escape() async {
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+      }
+
+      await escape();
+      expect(find.text('Options'), findsNothing);
+      expect(find.byType(CatalogScreen), findsOneWidget);
+      await escape();
+      expect(find.text('Grille'), findsOneWidget);
+      router.go('/catalog/a');
+      await t.pumpAndSettle();
+      await escape();
+      expect(find.text('Accueil'), findsOneWidget);
     },
   );
 

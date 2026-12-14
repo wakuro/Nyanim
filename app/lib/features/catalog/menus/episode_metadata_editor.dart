@@ -232,7 +232,7 @@ class _EpisodeDialogState extends ConsumerState<_EpisodeDialog> {
           ClayTextField(
             controller: _resume,
             label: 'Résumé',
-            hintText: e.overviewFr ?? e.overview ?? e.synopsis,
+            hintText: e.frenchSummary,
             maxLines: 5,
           ),
           const SizedBox(height: Space.sm),

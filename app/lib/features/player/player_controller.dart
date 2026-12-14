@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import '../../core/di/providers.dart';
 import '../../core/result.dart';
 import '../../data/local/local_torrent_engine.dart';
+import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/episode.dart';
 import 'playback_recovery.dart';
 import 'skip_segments.dart';
@@ -41,14 +42,28 @@ final episodeSourcesProvider = FutureProvider.autoDispose
         retry?.cancel();
       }
 
-      ref.onDispose(stop);
+      var active = true;
+      ref.onDispose(() {
+        active = false;
+        stop();
+      });
 
       Future<EpisodeSources> search() async {
         while (!cancelled.isCompleted) {
-          final result = await catalog.getEpisodeSources(
-            episodeId,
-            untilCancelled: cancelled.future,
-          );
+          final result = catalog is LocalCatalog
+              ? await catalog.getEpisodeSources(
+                  episodeId,
+                  untilCancelled: cancelled.future,
+                  onUpdated: (all) {
+                    if (active && ref.state.hasValue) {
+                      ref.state = AsyncData(all);
+                    }
+                  },
+                )
+              : await catalog.getEpisodeSources(
+                  episodeId,
+                  untilCancelled: cancelled.future,
+                );
           switch (result) {
             case Ok(:final value):
               return value;

@@ -20,6 +20,32 @@ import 'clay/clay_button.dart';
 import 'clay/clay_surface.dart';
 import 'clay/clay_tappable.dart';
 
+/// Même navigation au clic et au clavier, même après une ouverture directe.
+void pageBack(BuildContext context, {String fallback = '/home'}) =>
+    context.canPop() ? context.pop() : context.go(fallback);
+
+class EscapeBack extends StatelessWidget {
+  const EscapeBack({super.key, required this.child, this.fallback = '/home'});
+  final Widget child;
+  final String fallback;
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    autofocus: true,
+    skipTraversal: true,
+    onKeyEvent: (_, event) {
+      if (event is! KeyDownEvent ||
+          event.logicalKey != LogicalKeyboardKey.escape ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return KeyEventResult.ignored;
+      }
+      pageBack(context, fallback: fallback);
+      return KeyEventResult.handled;
+    },
+    child: child,
+  );
+}
+
 /// Une entrée de la barre de navigation.
 class NavCategory {
   const NavCategory(

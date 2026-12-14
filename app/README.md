@@ -20,6 +20,13 @@ Une VF seule ou un MULTI sans sous-titres français confirmés ne suffit pas.
 Les confirmations locales sont valables 24 heures. La bibliothèque, l'historique
 et les reprises restent accessibles même si la source est désactivée.
 
+L'accueil et ses grilles masquent les films et saisons terminés. Une série
+à jour revient dès que l'épisode suivant est confirmé en VOSTFR. Par exemple,
+après 8 épisodes vus sur 8 disponibles, la diffusion du 9ᵉ ne suffit pas.
+Les autres cartes indiquent le nombre d'épisodes terminés et, si le total
+de la saison est connu, la progression (4 sur 12 : 33,3 %). Les films et
+les reprises conservent une progression en temps de lecture.
+
 **Voir tout** ouvre la grille de chaque catégorie. Pour les tendances, les
 animés de la saison et les films populaires, la suite se charge à l'approche
 du bas de page. Les autres grilles affichent la liste complète disponible
@@ -40,12 +47,19 @@ par série indique l'épisode effectivement publié et l'heure locale de publica
 Les encodages supplémentaires, les films et les intégrales sont exclus de ce
 classement. L'accueil se rafraîchit toutes les quinze minutes.
 
-Le titre français de TMDB est prioritaire. Sur un appareil en français,
-Nyanim affiche aussi le synopsis français de l'œuvre et les résumés des
-épisodes lorsqu'ils existent. Sinon, le texte d'origine reste disponible.
-Les corrections personnelles sont prioritaires. Les images du carrousel et
-des fiches privilégient les fonds natifs d'au moins 3840 × 2160, puis la
-meilleure résolution disponible. Un aperçu peut précéder le fond définitif.
+Sur les sorties, les reprises et **À suivre**, les commandes apparaissent au
+survol ou au focus clavier. Le temps et la barre des reprises restent visibles.
+**Échap** ferme d'abord la boîte de dialogue ouverte, puis effectue un retour
+depuis une fiche, une grille ou une sous-page des paramètres.
+
+Le titre français de TMDB est prioritaire. Le synopsis de l'œuvre peut se
+rabattre sur le texte d'origine. Les résumés d'épisodes s'affichent uniquement
+en français, quelle que soit la langue de l'appareil. Les corrections
+personnelles sont prioritaires. Nyanim privilégie les affiches françaises
+détaillées et les fonds natifs d'au moins 3840 × 2160. Un aperçu peut précéder
+le fond définitif. Les logos sont comparés selon leur provenance, leur langue,
+leur netteté et leur résolution. En l'absence de logo fiable, le titre est
+affiché en texte.
 
 Les pages publiques françaises de TMDB sont consultées sans clé, en vérifiant
 le type et l'identifiant. Pour certaines suites, l'index public
@@ -86,10 +100,15 @@ du flux servent à rechercher des fiches, jamais à fusionner leurs identités.
 Pour les suites, les coordonnées TVDB vérifiées via ani.zip permettent de
 chercher une saison, un épisode ou un numéro absolu, sans déplacer la reprise.
 
-Sur ordinateur, la recherche de la reprise et celle d'un épisode survolé
-sont anticipées, sauf en mode économie de données. Le cache des flux RSS
-est partagé pendant deux minutes au maximum ; le classement est recalculé
-selon les préférences actives. Ce préchargement ne lance pas le moteur vidéo.
+Dès l'accueil, Nyanim recherche les versions des reprises, des épisodes à
+suivre, des sorties et des cartes affichées. Ouvrir une fiche donne la priorité
+à la reprise et aux épisodes visibles, puis au reste de la saison par lots de
+six. La file limite le préchargement à trois épisodes en parallèle. Le mode
+économie de données désactive ce préchargement, qui ne lance aucun flux vidéo.
+Les références sont conservées six heures par profil, source et épisode, puis
+reclassées selon vos préférences à la lecture. Une panne peut être relancée
+depuis la tuile. Une confirmation VOSTFR de la série ne vaut pas un décompte
+des sources d'un épisode.
 
 ### Choisir une version
 
@@ -258,6 +277,8 @@ le curseur. Le passage de v10 à v11 ajoute les textes français, les studios,
 les informations de qualité des fonds et les numéros de diffusion dans le
 cache local, en conservant le curseur et l'outbox. La v12 ajoute les preuves
 de disponibilité VOSTFR, propres à l'appareil et exclues de la synchronisation.
+La v13 ajoute le cache local des versions et déclenche une nouvelle évaluation
+des visuels publics sans effacer les corrections personnelles.
 Côté serveur, appliquer
 la migration `0016_portable_sync` avant
 d'utiliser la V2. Une instance V1 seule laisse la file en attente. Voir le

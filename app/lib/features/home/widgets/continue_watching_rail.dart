@@ -66,6 +66,7 @@ class ContinueWatchingRail extends StatelessWidget {
     item: item,
     onMarkWatched: onMarkWatched == null ? null : () => onMarkWatched!(item),
     child: ContinueCard(
+      key: ValueKey(item.episodeId),
       item: item,
       upNext: upNext,
       onResume: () => onResume(item),
@@ -87,7 +88,7 @@ String releaseDate(DateTime date) {
   return '$day · ${pad(local.hour)}:${pad(local.minute)}';
 }
 
-class ContinueCard extends ConsumerWidget {
+class ContinueCard extends ConsumerStatefulWidget {
   const ContinueCard({
     super.key,
     required this.item,
@@ -104,7 +105,23 @@ class ContinueCard extends ConsumerWidget {
   final bool upNext;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ContinueCard> createState() => _ContinueCardState();
+}
+
+class _ContinueCardState extends ConsumerState<ContinueCard> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ContinueCard(
+      :item,
+      :upNext,
+      :onResume,
+      :onOpenAnime,
+      :onMarkWatched,
+    ) = widget;
+    final active = _hovered || _focused;
     if (upNext &&
         item.thumbnailUrl == null &&
         item.animeId.startsWith('anilist:')) {
@@ -125,137 +142,167 @@ class ContinueCard extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Stack(
-          children: [
-            ClayTappable(
-              onTap: onResume,
-              hoverLift: 0,
-              semanticLabel: upNext
-                  ? 'Lire ${item.animeTitle}, $label, nouvel épisode'
-                  : 'Reprendre ${item.animeTitle}, $label, à $position',
-              builder: (context, hovered, pressed) => ExcludeSemantics(
-                child: ClipRRect(
-                  borderRadius: Radii.rMd,
-                  child: AspectRatio(
-                    aspectRatio: MediaRatio.thumbnail,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        SmartImage(url: item.wideImageUrl, tone: tone),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                p.voidBg.withValues(alpha: hovered ? .42 : .12),
-                                p.voidBg.withValues(alpha: 0.88),
-                              ],
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          top: Space.xs,
-                          left: Space.xs,
-                          child: ClayBadge(
-                            label: label,
-                            tone: p.accentGlow,
-                            emphasized: true,
-                          ),
-                        ),
-                        Center(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: p.surfaceHigh,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(Space.xs),
-                              child: Icon(
-                                Icons.play_arrow_rounded,
-                                color: p.textHigh,
-                              ),
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          left: Space.sm,
-                          right: Space.sm,
-                          bottom: Space.sm,
-                          child: upNext
-                              ? Row(
-                                  children: [
-                                    Flexible(
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: ClayBadge(
-                                          label: 'NOUVEAU',
-                                          tone: p.accentGlow,
-                                          emphasized: true,
-                                        ),
-                                      ),
+        MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: Focus(
+            canRequestFocus: false,
+            onFocusChange: (v) => setState(
+              () => _focused =
+                  v &&
+                  FocusManager.instance.highlightMode ==
+                      FocusHighlightMode.traditional,
+            ),
+            child: Stack(
+              children: [
+                ClayTappable(
+                  onTap: onResume,
+                  hoverLift: 0,
+                  semanticLabel: upNext
+                      ? 'Lire ${item.animeTitle}, $label, nouvel épisode'
+                      : 'Reprendre ${item.animeTitle}, $label, à $position',
+                  builder: (context, hovered, pressed) => ExcludeSemantics(
+                    child: ClipRRect(
+                      borderRadius: Radii.rMd,
+                      child: AspectRatio(
+                        aspectRatio: MediaRatio.thumbnail,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            SmartImage(url: item.wideImageUrl, tone: tone),
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    if (!active) Colors.transparent,
+                                    p.voidBg.withValues(
+                                      alpha: active ? .42 : 0,
                                     ),
-                                    if (item.airedAt case final date?) ...[
-                                      const SizedBox(width: Space.xs),
-                                      Expanded(
-                                        flex: 2,
-                                        child: Text(
-                                          releaseDate(date),
-                                          textAlign: TextAlign.end,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.labelSmall
-                                              ?.copyWith(color: Colors.white),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                )
-                              : Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Wrap(
-                                      alignment: WrapAlignment.spaceBetween,
-                                      spacing: Space.xs,
-                                      children: [
-                                        Text(
-                                          position,
-                                          style: theme.textTheme.labelSmall
-                                              ?.copyWith(color: p.textHigh),
-                                        ),
-                                        if (remaining != null)
-                                          Text(
-                                            'il reste ${Duration(seconds: remaining).inMinutes} min',
-                                            style: theme.textTheme.labelSmall,
-                                          ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: Space.xs),
-                                    ClayProgressBar(
-                                      value: item.progress,
-                                      height: 4,
+                                    p.voidBg.withValues(
+                                      alpha: active ? .88 : .66,
                                     ),
                                   ],
                                 ),
+                              ),
+                            ),
+                            if (upNext || active)
+                              Positioned(
+                                top: Space.xs,
+                                left: Space.xs,
+                                child: ClayBadge(
+                                  label: label,
+                                  tone: p.accentGlow,
+                                  emphasized: true,
+                                ),
+                              ),
+                            if (active)
+                              Center(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: p.surfaceHigh,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(Space.xs),
+                                    child: Icon(
+                                      Icons.play_arrow_rounded,
+                                      color: p.textHigh,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            Positioned(
+                              left: Space.sm,
+                              right: Space.sm,
+                              bottom: Space.sm,
+                              child: upNext
+                                  ? Row(
+                                      children: [
+                                        Flexible(
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: ClayBadge(
+                                              label: 'NOUVEAU',
+                                              tone: p.accentGlow,
+                                              emphasized: true,
+                                            ),
+                                          ),
+                                        ),
+                                        if (item.airedAt case final date?) ...[
+                                          const SizedBox(width: Space.xs),
+                                          Expanded(
+                                            flex: 2,
+                                            child: Text(
+                                              releaseDate(date),
+                                              textAlign: TextAlign.end,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: theme.textTheme.labelSmall
+                                                  ?.copyWith(
+                                                    color: Colors.white,
+                                                  ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    )
+                                  : Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Wrap(
+                                          alignment: WrapAlignment.spaceBetween,
+                                          spacing: Space.xs,
+                                          children: [
+                                            Text(
+                                              position,
+                                              style: theme.textTheme.labelSmall
+                                                  ?.copyWith(
+                                                    color: Colors.white,
+                                                  ),
+                                            ),
+                                            if (remaining != null)
+                                              Text(
+                                                'il reste ${Duration(seconds: remaining).inMinutes} min',
+                                                style: theme
+                                                    .textTheme
+                                                    .labelSmall
+                                                    ?.copyWith(
+                                                      color: Colors.white,
+                                                    ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: Space.xs),
+                                        ClayProgressBar(
+                                          value: item.progress,
+                                          height: 4,
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
+                if (active && onMarkWatched != null)
+                  Positioned(
+                    top: Space.xs,
+                    right: Space.xs,
+                    child: ClayIconButton(
+                      icon: Icons.check_rounded,
+                      tooltip: 'Marquer comme vu',
+                      onPressed: onMarkWatched,
+                      size: 48,
+                    ),
+                  ),
+              ],
             ),
-            if (onMarkWatched != null)
-              Positioned(
-                top: Space.xs,
-                right: Space.xs,
-                child: ClayIconButton(
-                  icon: Icons.check_rounded,
-                  tooltip: 'Marquer comme vu',
-                  onPressed: onMarkWatched,
-                  size: 48,
-                ),
-              ),
-          ],
+          ),
         ),
         const SizedBox(height: Space.sm),
         ClayTappable(
@@ -275,8 +322,10 @@ class ContinueCard extends ConsumerWidget {
         ),
         const SizedBox(height: 2),
         Text(
-          item.episodeTitle ??
-              'Épisode ${numbers?.episode ?? item.episodeNumber}',
+          upNext
+              ? item.episodeTitle ??
+                    'Épisode ${numbers?.episode ?? item.episodeNumber}'
+              : [label, ?item.episodeTitle].join(' · '),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodySmall,

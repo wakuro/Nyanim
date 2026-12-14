@@ -13,19 +13,24 @@ class PublicArtwork {
     this.synopsis,
     this.banner,
     this.logo,
+    this.poster,
+    this.posterWidth = 0,
+    this.posterHeight = 0,
+    this.posterHD = false,
     this.pixels = 0,
     this.uhd = false,
     this.verified = false,
   });
-  final String? title, synopsis, banner, logo;
-  final int pixels;
-  final bool uhd, verified;
+  final String? title, synopsis, banner, logo, poster;
+  final int pixels, posterWidth, posterHeight;
+  final bool uhd, verified, posterHD;
 }
 
 /// Les demandes en vol sont partagées mais une erreur est relançable.
 class _Recent<K, V> {
-  _Recent(this.limit);
+  _Recent(this.limit, {this.cacheable});
   final int limit;
+  final bool Function(V)? cacheable;
   final _pending = <K, Future<V>>{};
   final _cache = <K, ({DateTime at, V value})>{};
 
@@ -38,6 +43,7 @@ class _Recent<K, V> {
     return _pending.putIfAbsent(key, () async {
       try {
         final value = await load();
+        if (cacheable?.call(value) == false) return value;
         _cache.remove(key);
         _cache[key] = (at: DateTime.now(), value: value);
         if (_cache.length > limit) _cache.remove(_cache.keys.first);
@@ -71,12 +77,11 @@ bool _samePage(Uri? uri, String path) {
   }
   final parts = path.split('/');
   final segments = uri.pathSegments;
-  return segments.length == 4 &&
+  return segments.length == parts.length - 1 &&
       segments.first == parts[1] &&
       (segments[1] == parts[2] || segments[1].startsWith('${parts[2]}-')) &&
-      !segments[1].contains('/') &&
-      segments[2] == parts[3] &&
-      segments[3] == parts[4];
+      segments.skip(2).join('/') == parts.skip(3).join('/') &&
+      !segments.any((s) => s.contains('/'));
 }
 
 Document _verified(String source, String path) {
@@ -103,96 +108,293 @@ String? _description(String? text) {
   return value;
 }
 
-// Analyse HTML hors de l’isolate graphique, sans capturer le client réseau.
-Future<PublicArtwork> _parseArtwork(
-  String source,
-  String path,
-  PublicArtwork fallback,
-) => Isolate.run(() {
-  final doc = _verified(source, path);
-  String? meta(String name) => _fr(doc)
-      ? _text(
-          doc.querySelector('meta[property="og:$name"]')?.attributes['content'],
-        )
-      : null;
-  var pixels = 0;
-  var language = -1;
-  var uhd = false;
-  var banner = fallback.banner;
-  for (final element in doc.querySelectorAll('[data-image-kind="backdrop"]')) {
-    final a = element.attributes;
-    final url = a['data-image-url'] ?? '';
-    final w = int.tryParse(a['data-image-width'] ?? '') ?? 0;
-    final h = int.tryParse(a['data-image-height'] ?? '') ?? 0;
-    if (!RegExp(
-          r'^https://image\.tmdb\.org/t/p/original/[\w-]+\.(?:jpg|jpeg|png|webp)$',
-        ).hasMatch(url) ||
-        w <= h ||
-        h <= 0 ||
-        w > 16384 ||
-        w / h > 2.5) {
-      continue;
-    }
-    final native = w >= 3840 && h >= 2160;
-    final lang = switch (a['data-language']?.split('-').first) {
-      'xx' => 2,
-      'fr' => 1,
-      _ => 0,
-    };
-    if (uhd && !native) continue;
-    if (uhd == native &&
-        (w * h < pixels || (w * h == pixels && lang <= language))) {
-      continue;
-    }
-    banner = url;
-    pixels = w * h;
-    language = lang;
-    uhd = native;
-  }
-  return PublicArtwork(
-    title: meta('title') ?? fallback.title,
-    synopsis: _description(meta('description')),
-    banner: banner,
-    logo: fallback.logo,
-    pixels: pixels,
-    uhd: uhd,
-    verified: _fr(doc),
-  );
-});
+bool _sameShow(_Json row, _Json map) =>
+    row['tvdbShowId'] == null ||
+    map['thetvdb_id'] == null ||
+    '${row['tvdbShowId']}' == '${map['thetvdb_id']}';
 
-Future<Map<int, EpisodeText>> _parseSeason(String source, String path) =>
+class _Visual {
+  const _Visual(
+    this.kind,
+    this.url,
+    this.language,
+    this.width,
+    this.height, {
+    this.tmdb = true,
+  });
+  final String kind, url;
+  final String? language;
+  final int width, height;
+  final bool tmdb;
+  int get pixels => width * height;
+  bool get uhd => width >= 3840 && height >= 2160;
+  bool detailed(int target) => width >= target && height >= target * 1.4;
+  int get neutral => language == 'xx'
+      ? 2
+      : language == 'fr'
+      ? 1
+      : 0;
+
+  bool betterPoster(_Visual? current, int target) {
+    if (tmdb && (width <= 0 || height <= width || height > 2.5 * width)) {
+      return false;
+    }
+    if (current == null) return true;
+    final fr = language == 'fr' && detailed(target);
+    final currentFr = current.language == 'fr' && current.detailed(target);
+    if (fr != currentFr) return fr;
+    return pixels > current.pixels;
+  }
+
+  bool betterBanner(_Visual? current) {
+    if (tmdb && (height <= 0 || width <= height || width > 2.5 * height)) {
+      return false;
+    }
+    if (current == null) return true;
+    if (uhd != current.uhd) return uhd;
+    if (pixels != current.pixels) return pixels > current.pixels;
+    return neutral > current.neutral;
+  }
+}
+
+typedef _Gallery = ({
+  String? title,
+  String? synopsis,
+  bool french,
+  List<_Visual> images,
+  String? alternative,
+});
+final _tmdbFile = RegExp(
+  r'^https://image\.tmdb\.org/t/p/original/[\w-]+\.(?:jpg|jpeg|png|webp)$',
+);
+
+String? _language(String? value) =>
+    value?.toLowerCase().split(RegExp('[-_]')).first;
+
+// Analyse HTML hors de l’isolate graphique, sans capturer le client réseau.
+Future<_Gallery> _gallery(String source, String path, int? season) =>
     Isolate.run(() {
       final doc = _verified(source, path);
-      final result = <int, EpisodeText>{};
-      if (!_fr(doc)) return result;
-      for (final card in doc.querySelectorAll('.card[data-url]')) {
-        final url = Uri.tryParse(card.attributes['data-url']!);
-        final number = int.tryParse(url?.pathSegments.lastOrNull ?? '');
-        if (number == null ||
-            url == null ||
-            url.hasAuthority ||
-            url.hasScheme ||
-            number <= 0 ||
-            !_samePage(
-              Uri.https(
-                'www.themoviedb.org',
-                url.pathSegments.take(4).join('/'),
-              ),
-              path,
-            ) ||
-            url.pathSegments.length != 6 ||
-            url.pathSegments[4] != 'episode') {
+      String? meta(String name) => _fr(doc)
+          ? _text(
+              doc
+                  .querySelector('meta[property="og:$name"]')
+                  ?.attributes['content'],
+            )
+          : null;
+      final images = <_Visual>[];
+      final parts = path.split('/');
+      final type = parts[1];
+      final id = parts[2];
+      for (final element in doc.querySelectorAll('[data-image-kind]')) {
+        final a = element.attributes;
+        final kind = a['data-image-kind']!;
+        final url = a['data-image-url'] ?? '';
+        final taggedSeason = a['data-season-number'] ?? a['data-season'];
+        final taggedId = a['data-tmdb-id'] ?? a['data-media-id'];
+        final taggedType = a['data-media-type']?.toLowerCase();
+        if (!_tmdbFile.hasMatch(url) ||
+            (taggedSeason != null &&
+                (season == null || int.tryParse(taggedSeason) != season)) ||
+            (taggedId != null && taggedId != id) ||
+            (taggedType != null &&
+                taggedType != type &&
+                !(type == 'tv' && taggedType == 'tvseries'))) {
           continue;
         }
-        final src = card.querySelector('img.backdrop')?.attributes['src'] ?? '';
-        final file = RegExp(
-          r'^https://media\.themoviedb\.org/t/p/\w+/([\w-]+\.jpg)$',
-        ).firstMatch(src)?[1];
-        result[number] = (
-          title: _text(card.querySelector('h3 a')?.text),
-          synopsis: _description(card.querySelector('.overview p')?.text),
-          image: file == null ? null : 'https://image.tmdb.org/t/p/w780/$file',
+        final w = int.tryParse(a['data-image-width'] ?? '') ?? 0;
+        final h = int.tryParse(a['data-image-height'] ?? '') ?? 0;
+        images.add(
+          _Visual(
+            kind == 'title_logo' ? 'logo' : kind,
+            url,
+            _language(a['data-language']),
+            w,
+            h,
+          ),
         );
       }
-      return result;
+      return (
+        title: meta('title'),
+        synopsis: _description(meta('description')),
+        french: _fr(doc),
+        images: images,
+        alternative: const ['en', 'ja']
+            .where((lang) => doc.getElementById('image_language_$lang') != null)
+            .firstOrNull,
+      );
     });
+
+extension _ArtworkLookup on MetadataClient {
+  Future<PublicArtwork> _collectArtwork(
+    _Json? body,
+    String type,
+    int number,
+    _SeasonLink? link,
+    int target,
+  ) async {
+    final map = body?['mappings'] as _Json? ?? const {};
+    final rows = body?['episodes'];
+    final episodes = rows is _Json
+        ? rows.values.whereType<_Json>()
+        : const <_Json>[];
+    final seasons = {
+      for (final row in episodes)
+        if (_sameShow(row, map)) ?_positive(row['seasonNumber']),
+    };
+    final tvSeason = seasons.length == 1 ? seasons.single : null;
+    final season = type != 'tv'
+        ? null
+        : link == null
+        ? tvSeason
+        : link.season;
+    final images = <_Visual>[];
+    final excluded = {for (final row in episodes) ?_tvdb(row['image'])};
+    final source = body?['images'];
+    if (source is List) {
+      for (final row in source.whereType<_Json>()) {
+        final url = _tvdb(row['url']);
+        if (url == null || !_sameShow(row, map)) continue;
+        final owner = RegExp(r'/v4/(series|movies?)/(\d+)/').firstMatch(url);
+        if (owner != null &&
+            ((owner[1] == 'series') != (type == 'tv') ||
+                (map['thetvdb_id'] != null &&
+                    owner[2] != '${map['thetvdb_id']}'))) {
+          continue;
+        }
+        if (row['seasonNumber'] != null && row['seasonNumber'] != tvSeason) {
+          continue;
+        }
+        final kind = switch (row['coverType']) {
+          'Clearlogo' => 'logo',
+          'Fanart' => 'backdrop',
+          'Poster' => 'poster',
+          _ => 'other',
+        };
+        images.add(
+          _Visual(
+            kind,
+            url,
+            _language(_text(row['language'])),
+            _positive(row['width']) ?? 0,
+            _positive(row['height']) ?? 0,
+            tmdb: false,
+          ),
+        );
+      }
+    }
+    final base = '/$type/$number';
+    var incomplete = false;
+    var invalidPage = false;
+    Future<_Gallery?> load(String path, {String? language}) async {
+      try {
+        final page = await _gallery(
+          await _page(path, imageLanguage: language),
+          path,
+          season,
+        );
+        images.addAll(page.images);
+        return page;
+      } on FormatException {
+        invalidPage = true;
+        incomplete = true;
+        return null;
+      } on DioException {
+        incomplete = true;
+        return null;
+      }
+    }
+
+    var main = number > 0 ? await load('$base/images/backdrops') : null;
+    // Une panne de réseau est locale à la galerie. En revanche, ne pas
+    // poursuivre si l’identité de la fiche ou la redirection est incohérente.
+    if (number > 0 && !invalidPage) {
+      final posterRoot = season == null ? base : '$base/season/$season';
+      final paths = ['$posterRoot/images/posters', '$base/images/logos'];
+      final galleries = await Future.wait(paths.map((path) => load(path)));
+      main ??= galleries.last ?? (season == null ? galleries.first : null);
+      // TMDB filtre parfois la galerie par langue côté serveur.
+      if (galleries.first?.alternative case final lang?) {
+        if (!images.any((i) => i.kind == 'poster' && i.detailed(target))) {
+          await load(paths.first, language: lang);
+        }
+      }
+      if (galleries.last?.alternative case final lang?) {
+        if (!images.any((i) => i.kind == 'logo')) {
+          await load(paths.last, language: lang);
+        }
+      }
+    }
+    _Visual? poster, banner;
+    for (final i in images) {
+      if (i.kind == 'logo') continue;
+      excluded.add(i.url);
+      if (i.width > 16384 || i.height > 16384) continue;
+      if (i.kind == 'poster' && i.betterPoster(poster, target)) poster = i;
+      if (i.kind == 'backdrop' && i.betterBanner(banner)) banner = i;
+    }
+    final logo = await _bestLogo(
+      _dio,
+      images,
+      excluded,
+      () => incomplete = true,
+    );
+    return PublicArtwork(
+      title: main?.title ?? _text(body?['titles']?['fr']),
+      synopsis: main?.synopsis,
+      banner: banner?.url,
+      pixels: banner?.pixels ?? 0,
+      uhd: banner?.uhd ?? false,
+      poster: poster?.url,
+      posterWidth: poster?.width ?? 0,
+      posterHeight: poster?.height ?? 0,
+      posterHD: poster?.detailed(target) ?? false,
+      logo: logo,
+      verified: main?.french == true && !incomplete,
+    );
+  }
+}
+
+Future<Map<int, EpisodeText>> _parseSeason(
+  String source,
+  String path,
+) => Isolate.run(() {
+  final doc = _verified(source, path);
+  final result = <int, EpisodeText>{};
+  if (!_fr(doc)) return result;
+  for (final card in doc.querySelectorAll('.card[data-url]')) {
+    final url = Uri.tryParse(card.attributes['data-url']!);
+    final number = int.tryParse(url?.pathSegments.lastOrNull ?? '');
+    if (number == null ||
+        url == null ||
+        url.hasAuthority ||
+        url.hasScheme ||
+        number <= 0 ||
+        !_samePage(
+          Uri.https('www.themoviedb.org', url.pathSegments.take(4).join('/')),
+          path,
+        ) ||
+        url.pathSegments.length != 6 ||
+        url.pathSegments[4] != 'episode') {
+      continue;
+    }
+    final src = card.querySelector('img.backdrop')?.attributes['src'] ?? '';
+    final file = RegExp(
+      r'^https://media\.themoviedb\.org/t/p/\w+/([\w-]+\.jpg)$',
+    ).firstMatch(src)?[1];
+    final paragraph = card.querySelector('.overview p');
+    var node = paragraph;
+    while (node != null && !node.attributes.containsKey('lang')) {
+      node = node.parent;
+    }
+    final language = _language(node?.attributes['lang']);
+    result[number] = (
+      title: _text(card.querySelector('h3 a')?.text),
+      synopsis: language == 'fr'
+          ? frenchEpisodeSummary(_description(paragraph?.text))
+          : null,
+      image: file == null ? null : 'https://image.tmdb.org/t/p/original/$file',
+    );
+  }
+  return result;
+});

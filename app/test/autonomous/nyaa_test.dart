@@ -113,6 +113,62 @@ void main() {
   );
   final conan = _card('anilist:2', 'Case Closed');
 
+  test(
+    'la résolution retrouve les variantes de ponctuation des titres longs',
+    () async {
+      const show = Anime(
+        id: 'g',
+        canonicalTitle: 'Tensei Goblin Dakedo Shitsumon Aru?',
+        titleEnglish: "So What's Wrong with Getting Reborn as a Goblin?",
+        kind: 'tv',
+        status: 'releasing',
+        episodes: [],
+      );
+      const ep = Episode(id: 'g:s1:e11', seasonNumber: 1, episodeNumber: 11);
+      final client = _client(
+        (uri) =>
+            uri.queryParameters['q']!.contains(
+              '"So Whats Wrong with Getting Reborn as a Goblin"',
+            )
+            ? _item(
+                'So Whats Wrong with Getting Reborn as a Goblin S01E11 SUBFRENCH 1080p',
+                'a',
+              )
+            : '',
+      );
+      expect((await client.sources(show, ep, _prefs)).totalSources, 1);
+    },
+  );
+
+  test('les références RSS et HTML exactes restent lisibles si la recherche ciblée est vide', () async {
+    final client = _client((uri) {
+      if (uri.queryParameters.containsKey('q')) return '';
+      if (uri.queryParameters.containsKey('p')) {
+        return _row('Blue Box S02E10 VOSTFR 720p', ago(3), 42).replaceFirst(
+          '</td>',
+          '<a href="magnet:?xt=urn:btih:${'b' * 40}"></a></td>',
+        );
+      }
+      return _item(_multi, 'a', published: ago(2)) +
+          _item('Blue Box S02E09 VOSTFR', 'c', published: ago(4));
+    });
+    await client.published(
+      _calendar({_card(_blue.id, 'Blue Box Season 2'): 10}, ago(5)),
+      _unknown,
+    );
+    const ep = Episode(id: 'blue:s1:e10', seasonNumber: 1, episodeNumber: 10);
+    final sources = await client.sources(
+      _blue,
+      ep,
+      _prefs,
+      numbering: (season: 2, episode: 10, absolute: 35),
+    );
+    expect(
+      sources.candidates.map((s) => s.infoHash[0]),
+      unorderedEquals(['a', 'b']),
+    );
+  });
+
   test('sorties du compte : retard, doublons, ordre de première publication et page HTML ancienne', () async {
     final requests = <Uri>[];
     final client = _client((uri) {

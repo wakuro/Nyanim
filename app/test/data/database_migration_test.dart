@@ -4,8 +4,72 @@ import 'dart:convert';
 import 'package:anima/data/local/database.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'v12 : distingue totaux connus, nombre diffusé et choix du profil',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('nyanim-totaux-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/old.db');
+      final old = AppDatabase.forTesting(NativeDatabase(file));
+      await old.customStatement('DROP TABLE cached_versions');
+      await old.customStatement(
+        '''INSERT INTO cached_animes(id,canonical_title,status,number_of_episodes,episode_count) VALUES
+      ('anilist:1','Inconnu','releasing',8,8), ('anilist:2','Annoncé','releasing',12,8),
+      ('anilist:3','Terminé','finished',8,8), ('anilist:4','Corrigé','releasing',8,8)''',
+      );
+      await old.customStatement(
+        'INSERT INTO cached_seasons(anime_id,season_number,episode_count) SELECT id,1,number_of_episodes FROM cached_animes',
+      );
+      await old.customStatement('PRAGMA user_version=12');
+      await old.close();
+      SharedPreferences.setMockInitialValues({
+        'edits:guest:anime:anilist:4': '{"number_of_episodes":8}',
+        'edits:other:anime:anilist:1': '{"number_of_episodes":8}',
+      });
+      final db = AppDatabase.forTesting(
+        NativeDatabase(file),
+        profileKey: 'guest',
+      );
+      addTearDown(db.close);
+      final rows = await db.select(db.cachedSeasons).get();
+      expect(
+        {for (final row in rows) row.animeId: row.episodeCount},
+        {'anilist:1': null, 'anilist:2': 12, 'anilist:3': 8, 'anilist:4': 8},
+      );
+      expect((await db.catalogCacheDao.getCard('anilist:4'))?.episodeCount, 8);
+    },
+  );
+  test(
+    'v12 : renouvelle les visuels publics et initialise les versions locales',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('nyanim-v12-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/old.db');
+      final old = AppDatabase.forTesting(NativeDatabase(file));
+      await old.customStatement('DROP TABLE IF EXISTS cached_versions');
+      await old.customStatement(
+        "INSERT INTO cached_animes(id,canonical_title,artwork_at,number_of_episodes,episode_count) VALUES ('anilist:1','Titre',123,8,8)",
+      );
+      await old.customStatement('PRAGMA user_version=12');
+      await old.close();
+      final db = AppDatabase.forTesting(NativeDatabase(file));
+      addTearDown(db.close);
+      expect((await db.select(db.cachedAnimes).getSingle()).artworkAt, isNull);
+      expect(
+        (await db.catalogCacheDao.getCard('anilist:1'))?.episodeCount,
+        isNull,
+      );
+      expect((await db.select(db.cachedAnimes).getSingle()).episodeCount, 8);
+      expect(
+        await db.customSelect('SELECT * FROM cached_versions').get(),
+        isEmpty,
+      );
+    },
+  );
   test(
     'v11 : les anciennes fiches ne constituent pas une preuve VOSTFR',
     () async {

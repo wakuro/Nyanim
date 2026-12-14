@@ -311,9 +311,9 @@ class CatalogRepositoryImpl implements CatalogRepository {
           absoluteNumber: dto.absoluteNumber,
           defaultSource: dto.defaultSource == null
               ? null
-              : _toSourceEntity(dto.defaultSource!),
+              : sourceEntity(dto.defaultSource!),
           sourcesByResolution: dto.sourcesByResolution.map(
-            (key, value) => MapEntry(key, value.map(_toSourceEntity).toList()),
+            (key, value) => MapEntry(key, value.map(sourceEntity).toList()),
           ),
           inlineAudioTracks: dto.inlineAudioTracks,
           languagesRequiringSwitch: dto.languagesRequiringSwitch,
@@ -825,7 +825,7 @@ class CatalogRepositoryImpl implements CatalogRepository {
         .toList(),
   );
 
-  EpisodeSource _toSourceEntity(SourceDto dto) => EpisodeSource(
+  static EpisodeSource sourceEntity(SourceDto dto) => EpisodeSource(
     id: dto.id,
     infoHash: dto.infoHash,
     magnetUri: dto.magnetUri,

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart' show Document;
@@ -13,6 +15,7 @@ import '../../domain/entities/simulcast_entry.dart';
 import '../../domain/repositories/catalog_repository.dart';
 
 part 'artwork.dart';
+part 'logo_quality.dart';
 part 'season_index.dart';
 
 typedef _Json = Map<String, dynamic>;
@@ -20,12 +23,17 @@ typedef EpisodeReference = ({int tmdb, String type, int season, int episode});
 
 /// Le Dio de contenu est fourni sans session ni jeton de compte.
 class MetadataClient {
-  MetadataClient(this._dio);
+  MetadataClient(this._dio, {ui.PlatformDispatcher? dispatcher})
+    : _dispatcher = dispatcher ?? ui.PlatformDispatcher.instance;
 
   final Dio _dio;
+  final ui.PlatformDispatcher _dispatcher;
   final _mappings = _Recent<String, _Json>(16);
   final _seasons = _Recent<(int, int), Map<int, EpisodeText>>(8);
-  final _artwork = _Recent<String, PublicArtwork>(64);
+  final _artwork = _Recent<String, PublicArtwork>(
+    64,
+    cacheable: (art) => art.verified,
+  );
   final _pages = Pool(3);
   DateTime? _mappingRetryAt;
   late final _index = _SeasonIndex(_dio);
@@ -111,10 +119,10 @@ class MetadataClient {
     return (tmdb: tmdb, type: 'tv', season: season, episode: episode);
   }
 
-  Future<String> _page(String path) async {
+  Future<String> _page(String path, {String? imageLanguage}) async {
     Future<Response<String>> request(String target) => _dio.get<String>(
       'https://www.themoviedb.org$target',
-      queryParameters: {'language': 'fr-FR'},
+      queryParameters: {'language': 'fr-FR', 'image_language': ?imageLanguage},
       options: Options(
         responseType: ResponseType.plain,
         followRedirects: false,
@@ -147,11 +155,19 @@ class MetadataClient {
     final key = RegExp(r'^(anilist|tmdb:movie|tmdb:tv):([1-9]\d*)$')
         .firstMatch(id);
     if (key == null) return null;
+    // La fiche montre une affiche de 300 points au maximum. Le cache est
+    // partagé avec les rails : viser d'emblée le grand format, au moins 2x.
+    final density = _dispatcher.views.fold(
+      2.0,
+      (d, view) => math.max(d, view.devicePixelRatio),
+    );
+    final width = (300 * density).ceil().clamp(600, 1600);
     try {
       return await _artwork.read(
-        '$id:$type',
+        '$id:$type:$width',
         () => _pages.withResource(() async {
           _Json? body;
+          _SeasonLink? link;
           var number = int.parse(key[2]!);
           if (key[1] == 'anilist') {
             try {
@@ -163,33 +179,13 @@ class MetadataClient {
             if (map != null && map['type'] != type.toUpperCase()) {
               throw const FormatException('Type inattendu');
             }
-            number =
-                int.tryParse('${map?['themoviedb_id']}') ??
-                (await _index.find(number, type, map))?.tmdb ??
-                0;
+            final tmdb = int.tryParse('${map?['themoviedb_id']}');
+            if (tmdb == null) link = await _index.find(number, type, map);
+            number = tmdb ?? link?.tmdb ?? 0;
           } else if (key[1] != 'tmdb:$type') {
             throw const FormatException('Type inattendu');
           }
-          final images =
-              (body?['images'] as List?)?.whereType<_Json>() ?? const [];
-          String? image(String kind) => images
-              .where((i) => i['coverType'] == kind)
-              .map((i) => _tvdb(i['url']))
-              .nonNulls
-              .firstOrNull;
-          final fallback = PublicArtwork(
-            title: _text(body?['titles']?['fr']),
-            banner: image('Fanart'),
-            logo: image('Clearlogo'),
-          );
-          if (number <= 0) return fallback;
-          final path = '/$type/$number/images/backdrops';
-          try {
-            final source = await _page(path);
-            return await _parseArtwork(source, path, fallback);
-          } on Exception {
-            return fallback;
-          }
+          return _collectArtwork(body, type, number, link, width);
         }),
       );
     } on Exception {
@@ -216,6 +212,7 @@ class MetadataClient {
       final n = int.tryParse(entry.key);
       final row = entry.value;
       if (n == null || n <= 0 || row is! _Json) continue;
+      if (!_sameShow(row, mapping)) continue;
       final season = _positive(row['seasonNumber']);
       final episode = _positive(row['episodeNumber']);
       final titles = row['title'];
@@ -458,7 +455,10 @@ class MetadataClient {
       seasons.update(e.seasonNumber, (n) => n + 1, ifAbsent: () => 1);
     }
     final count =
-        card.episodeCount ?? (episodes.isEmpty ? null : episodes.length);
+        card.episodeCount ??
+        (card.status == 'finished' && episodes.isNotEmpty
+            ? episodes.length
+            : null);
     return Anime(
       id: id,
       tmdbId: legacy ? number : null,

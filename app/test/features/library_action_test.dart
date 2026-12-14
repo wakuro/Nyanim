@@ -8,6 +8,7 @@ import 'package:anima/domain/repositories/sync_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
 import 'package:anima/features/catalog/widgets/library_action.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,6 +83,42 @@ void main() {
       ),
     );
   }
+
+  testWidgets('le fond éclairé couvre le libellé et le chevron', (t) async {
+    await render(t);
+    final control = find.byType(LibraryAction);
+    final area = t.getRect(control);
+    final pointer = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await pointer.addPointer(location: Offset.zero);
+    addTearDown(pointer.removePointer);
+    final background = find.descendant(
+      of: control,
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is DecoratedBox &&
+            w.decoration is BoxDecoration &&
+            (w.decoration as BoxDecoration).color != null,
+      ),
+    );
+    for (final part in [
+      find.text(add),
+      find.byIcon(Icons.expand_more_rounded),
+    ]) {
+      await pointer.moveTo(t.getCenter(part));
+      await t.pumpAndSettle();
+      expect(
+        background.evaluate().any(
+          (e) =>
+              (e.findRenderObject()! as RenderBox).size == area.size &&
+              ((e.widget as DecoratedBox).decoration as BoxDecoration)
+                      .color!
+                      .a >
+                  0,
+        ),
+        isTrue,
+      );
+    }
+  });
 
   void succeed() => save.complete(
     Result.ok(

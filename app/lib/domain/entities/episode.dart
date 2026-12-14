@@ -1,5 +1,40 @@
 import 'anime.dart';
 
+// Certaines pages localisées servent le texte anglais quand la traduction
+// manque. Exiger un indice positif, même pour les anciennes valeurs en cache.
+final _frenchWord = RegExp(
+  r"(?:^|[^a-zà-ÿ])(?:le|les|des|du|un|une|dans|avec|pour|par|aux|au|sur|chez|ses|leur|leurs|son|sa|est|sont|ont|il|elle|ils|elles|ce|cette|ces|qui|que|mais|et|ou|enfin|alors|après|avant|quand|pendant|tandis|va|se|ne|pas|fait|doit|peut|tout|tous|plus|nous|vous|mais|sans|vers|entre|face à|contre|dès|découvre|retrouve|épisode|résumé|fin|départ|saison)(?![a-zà-ÿ])|(?:^|\s)(?:l|s|d|qu|n|c|j)['’]|[àâçèêëîïôùûœ]",
+);
+final _foreignWord = RegExp(
+  r'\b(?:the|they|he|she|his|her|their|and|with|when|while|from|into|is|are|has|have|for|to|of|that|this|but|will|must|finds|after|about|returns|meets|discovers|faces|begins|fights|el|los|las|una|su|sus|ha|hay|del|con|para|por|como|pero|cuando|che|della|gli|der|das|und|ist|mit|uma|sua|com)\b',
+);
+final _frenchEnding = RegExp(
+  r'(?:ée?s?|eux|euse|euses|ent-ils|èrent|aient|eaux)(?![a-zà-ÿ])',
+);
+// Employés seuls, ces mots sont aussi des noms propres ou des mots courants
+// dans les langues de repli des fournisseurs.
+final _ambiguousWord = RegExp(
+  r'\b(?:son|un|que|se|sa|va|fin|par|plus|est|il)\b',
+);
+
+String? frenchEpisodeSummary(String? raw) {
+  final text = raw?.trim();
+  if (text == null || text.isEmpty) return null;
+  final lower = text.toLowerCase();
+  if (lower.startsWith('nous ne disposons pas de synopsis') ||
+      lower.startsWith('aucun résumé') ||
+      lower.startsWith('aucun synopsis')) {
+    return null;
+  }
+  final french =
+      _frenchWord.allMatches(lower).length +
+      (_frenchEnding.hasMatch(lower) ? 1 : 0);
+  if (french == 1 && _ambiguousWord.hasMatch(lower)) return null;
+  return french > 0 && french > _foreignWord.allMatches(lower).length
+      ? text
+      : null;
+}
+
 class Episode {
   const Episode({
     required this.id,
@@ -34,6 +69,10 @@ class Episode {
   final String? synopsis;
   final String? overview;
   final String? overviewFr;
+  String? get frenchSummary =>
+      frenchEpisodeSummary(overviewFr) ??
+      frenchEpisodeSummary(overview) ??
+      frenchEpisodeSummary(synopsis);
   final String? stillImageUrl;
   final double? tmdbVoteAverage;
   final int? tmdbVoteCount;

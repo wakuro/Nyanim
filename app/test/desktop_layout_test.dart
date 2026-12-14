@@ -132,7 +132,11 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.text('Continuer à regarder'), findsOneWidget);
-      expect(find.text('S01 · É04'), findsOneWidget);
+      expect(
+        find.text('S01 · É04 · Le client de trois heures'),
+        findsOneWidget,
+      );
+      expect(find.text('S01 · É04'), findsNothing);
       expect(find.text('12:22'), findsOneWidget);
     });
 

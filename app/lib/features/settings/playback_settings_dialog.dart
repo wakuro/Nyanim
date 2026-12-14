@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/entities/user.dart';
 import '../../domain/repositories/settings_repository.dart';
 import 'playback_cache.dart';
+import '../catalog/catalog_controller.dart';
 
 class PlaybackSettingsDialog extends ConsumerStatefulWidget {
   const PlaybackSettingsDialog({super.key});
@@ -137,6 +138,7 @@ class _PlaybackSettingsDialogState
       if (!mounted || !_sameAccount()) return;
       if (saved.isOk) {
         _cache.saved(saved.valueOrNull);
+        if (_saverChanged) ref.invalidate(sourceQueueProvider);
         Navigator.of(context).pop(true);
       } else {
         setState(() => _error = saved.errorOrNull!.message);

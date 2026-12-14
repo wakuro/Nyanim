@@ -284,9 +284,18 @@ List<_Release> _htmlReleases(String page) {
         seconds > 9999999999) {
       continue;
     }
+    final magnet = row.querySelector('a[href^="magnet:?"]')?.attributes['href'];
+    final xt = Uri.tryParse(magnet ?? '')?.queryParameters['xt']?.toLowerCase();
+    final hash = xt?.startsWith('urn:btih:') == true ? xt!.substring(9) : '';
+    final dateCell = row.querySelector('[data-timestamp]');
+    final seeds = dateCell?.nextElementSibling;
     final release = _Release.fromTitle(
       (link.attributes['title'] ?? link.text).trim(),
       uploader: preferredGroup,
+      hash: _hash.hasMatch(hash) ? hash : '',
+      size: _bytes(dateCell?.previousElementSibling?.text.trim() ?? ''),
+      seeders: int.tryParse(seeds?.text.trim() ?? '') ?? 0,
+      leechers: int.tryParse(seeds?.nextElementSibling?.text.trim() ?? '') ?? 0,
       publishedAt: DateTime.fromMillisecondsSinceEpoch(
         seconds * 1000,
         isUtc: true,

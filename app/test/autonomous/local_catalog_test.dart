@@ -62,7 +62,7 @@ void main() {
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
-    db = AppDatabase.inMemory();
+    db = AppDatabase.inMemory(profileKey: guestDatabaseFile);
     french = false;
     addTearDown(db.close);
     metadata = _Metadata();
@@ -107,6 +107,406 @@ void main() {
   tearDown(() {
     expect(traffic, isEmpty);
   });
+  LocalCatalog desktop() {
+    final base = app.read(catalogRepositoryProvider) as LocalCatalog;
+    return LocalCatalog(
+      profileKey: base.profileKey,
+      cache: base.cache,
+      store: base.store,
+      accounts: base.accounts,
+      metadata: metadata,
+      nyaa: nyaa,
+      settings: base.settings,
+      sync: base.sync,
+      localPlayback: true,
+    );
+  }
+
+  EpisodeSources versions(String lang) => EpisodeSources(
+    episodeId: episode.id,
+    ranked: [
+      EpisodeSource(
+        id: 'nyaa:$lang',
+        infoHash: lang,
+        magnetUri: 'magnet:$lang',
+        resolution: '1080p',
+        videoCodec: 'avc',
+        audioCodec: 'aac',
+        languageKind: lang,
+        sourcePlatform: 'nyaa',
+        sizeBytes: 2,
+        seeders: 1,
+        leechers: 1,
+      ),
+    ],
+  );
+  test(
+    'une publication VOSTFR remplace immédiatement la VF seule en cache',
+    () async {
+      final catalog = desktop();
+      await catalog.cache.upsertAnime(anime);
+      var lang = 'vf';
+      when(() => metadata.numbering(any())).thenAnswer((_) async => null);
+      when(() => nyaa.sources(any(), any(), any(), numbering: null))
+          .thenAnswer((_) async => versions(lang));
+      expect(await catalog.warmEpisode(anime, episode), 1);
+      lang = 'vostfr';
+      final latest = HomeSection(
+        key: 'latest_episodes',
+        title: 'Sorties',
+        items: [card],
+        episodeNumbers: {card.id: 1},
+        airedAt: {card.id: DateTime.now().toUtc()},
+      );
+      when(() => metadata.home()).thenAnswer((_) async => [latest]);
+      when(() => nyaa.published(any(), any())).thenAnswer((_) async => latest);
+      await catalog.refreshHome();
+      expect(
+        (await catalog.getEpisodeSources(episode.id))
+            .valueOrNull
+            ?.defaultSource
+            ?.languageKind,
+        'vostfr',
+      );
+    },
+  );
+  test('une instance lente ne bloque pas une VOSTFR déjà résolue', () async {
+    final catalog = desktop();
+    await catalog.cache.upsertAnime(anime);
+    when(() => metadata.numbering(any())).thenAnswer((_) async => null);
+    when(() => nyaa.sources(any(), any(), any(), numbering: null))
+        .thenAnswer((_) async => versions('vostfr'));
+    expect(await catalog.warmEpisode(anime, episode), 1);
+    final gate = Completer<EpisodeReference?>();
+    when(() => metadata.reference(episode.id)).thenAnswer((_) => gate.future);
+    await catalog.store.save(SourcePlugin.api('https://perso.example'));
+    final loading = catalog.warmEpisode(anime, episode);
+    final update = Completer<EpisodeSources>();
+    try {
+      expect(await catalog.cachedSourceCount(card.id, episode.id), 1);
+      final result = await catalog
+          .getEpisodeSources(episode.id, onUpdated: update.complete)
+          .timeout(const Duration(seconds: 1));
+      expect(result.valueOrNull?.defaultSource?.languageKind, 'vostfr');
+    } finally {
+      gate.complete(null);
+      await loading;
+    }
+    expect(
+      (await update.future.timeout(const Duration(seconds: 2))).totalSources,
+      1,
+    );
+    verify(() => metadata.reference(episode.id)).called(1);
+  });
+  test('annuler un vu prime sur l’ancien statut terminé', () async {
+    final catalog = desktop();
+    final now = DateTime.now().toUtc();
+    await db.animeStateDao.upsert(
+      AnimeStatesCompanion.insert(
+        animeId: card.id,
+        status: 'completed',
+        episodesWatched: const Value(1),
+        updatedAt: now,
+      ),
+    );
+    expect((await catalog.viewing())[card.id]!.hide(card), isTrue);
+    await db.episodeProgressDao.upsert(
+      EpisodeProgressTableCompanion.insert(
+        episodeId: episode.id,
+        animeId: card.id,
+        isDeleted: const Value(true),
+        updatedAt: now,
+      ),
+    );
+    expect((await catalog.viewing())[card.id]!.hide(card), isFalse);
+  });
+  test('la reprise et À suivre basculent ensemble au-delà de 92 %', () async {
+    final catalog = desktop();
+    await catalog.cache.upsertAnime(anime);
+    final now = DateTime.now().toUtc();
+    final calendar = HomeSection(
+      key: '_airings',
+      title: 'Diffusions',
+      items: [card],
+      episodeNumbers: {card.id: 2},
+      airedAt: {card.id: now},
+    );
+    for (final seconds in [92, 93]) {
+      await db.episodeProgressDao.upsert(
+        EpisodeProgressTableCompanion.insert(
+          episodeId: episode.id,
+          animeId: card.id,
+          updatedAt: now,
+          progressSeconds: Value(seconds),
+          durationSeconds: const Value(100),
+        ),
+      );
+      expect((await catalog.viewing())[card.id]!.count, seconds == 92 ? 0 : 1);
+      expect(
+        (await catalog.watchContinueWatching().first).isEmpty,
+        seconds > 92,
+      );
+      expect(
+        (await catalog.cache.watchNextEpisodes(calendar).first).map(
+          (e) => e.episodeNumber,
+        ),
+        seconds == 92 ? <int>[] : [2],
+      );
+    }
+  });
+  for (final move in [true, false]) {
+    test(
+      'une API ${move ? "déplacée" : "désactivée"} pendant la recherche ne fournit plus de version',
+      () async {
+        final catalog = desktop();
+        final api = SourcePlugin.api('https://perso.example');
+        await catalog.store.save(api);
+        await catalog.store.save(SourcePlugin.nyaa().change(enabled: false));
+        const raw = 'acade1ff-be51-4037-9f52-de3b4ea292bf';
+        final id = 'api:${api.id}:$raw';
+        await catalog.cache.upsertAnime(
+          Anime(
+            id: 'api:${api.id}:exemple',
+            canonicalTitle: 'Exemple',
+            kind: 'tv',
+            status: 'finished',
+            episodes: [Episode(id: id, seasonNumber: 1, episodeNumber: 1)],
+          ),
+        );
+        final client = await catalog.accounts.client(api);
+        final requested = Completer<void>();
+        final release = Completer<void>();
+        client.dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) async {
+              requested.complete();
+              await release.future;
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {
+                    'episode_id': raw,
+                    'default_source': {
+                      'id': raw,
+                      'info_hash': 'a' * 40,
+                      'magnet_uri': '',
+                      'resolution': '1080p',
+                      'video_codec': 'avc',
+                      'audio_codec': 'aac',
+                      'language_kind': 'vostfr',
+                      'source_platform': 'web',
+                      'size_bytes': 15000,
+                      'seeders': 4,
+                      'leechers': 1,
+                    },
+                  },
+                ),
+              );
+            },
+          ),
+        );
+        final search = catalog.getEpisodeSources(id);
+        await requested.future.timeout(const Duration(seconds: 2));
+        await catalog.store.save(
+          move
+              ? api.change(url: 'https://autre.example')
+              : api.change(enabled: false),
+        );
+        release.complete();
+        expect((await search).isErr, isTrue);
+        expect(await catalog.confirmedIds(), isEmpty);
+        expect(
+          await catalog.cachedSourceCount('api:${api.id}:exemple', id),
+          isNull,
+        );
+      },
+    );
+  }
+  test('une preuve globale après expiration ne suffit pas à réafficher une série à jour', () async {
+    final catalog = desktop();
+    const ongoing = AnimeCard(
+      id: 'anilist:1',
+      canonicalTitle: 'Série',
+      kind: 'tv',
+      status: 'releasing',
+      episodeCount: 12,
+    );
+    final now = DateTime.now().toUtc();
+    when(() => metadata.home()).thenAnswer(
+      (_) async => [
+        const HomeSection(key: 'top_month', title: 'Top', items: [ongoing]),
+      ],
+    );
+    await db.episodeProgressDao.upsert(
+      EpisodeProgressTableCompanion.insert(
+        episodeId: episode.id,
+        animeId: card.id,
+        isCompleted: const Value(true),
+        updatedAt: now,
+      ),
+    );
+    Future<void> proof(int n, DateTime at) => db
+        .into(db.vostfrProofs)
+        .insert(
+          VostfrProof(
+            source: 'nyaa',
+            animeId: card.id,
+            episodeId: '${card.id}:s1:e$n',
+            checkedAt: at,
+          ),
+        );
+    await proof(1, now.subtract(const Duration(days: 2)));
+    await catalog.refreshHome();
+    expect(await catalog.confirmedIds(), contains(card.id));
+    expect(await catalog.watchHomeSections().first, isEmpty);
+    await proof(3, now);
+    expect(await catalog.watchHomeSections().first, isEmpty);
+    await proof(2, now);
+    expect(await catalog.watchHomeSections().first, isNotEmpty);
+  });
+  test('le préchargement conserve la date Tsundere, reclasse et expire les références', () async {
+    final catalog = desktop();
+    final now = DateTime.now().toUtc();
+    final latest = HomeSection(
+      key: 'latest_episodes',
+      title: 'Sorties',
+      items: [card],
+      episodeNumbers: {card.id: 1},
+      airedAt: {card.id: now},
+    );
+    when(() => metadata.home()).thenAnswer((_) async => [latest]);
+    when(() => nyaa.published(any(), any())).thenAnswer((_) async => latest);
+    when(() => metadata.numbering(any())).thenAnswer((_) async => null);
+    var requests = 0;
+    when(() => nyaa.sources(any(), any(), any(), numbering: null))
+        .thenAnswer((_) async {
+          requests++;
+          return EpisodeSources(
+            episodeId: episode.id,
+            ranked: [
+              for (final lang in ['vf', 'vostfr'])
+                EpisodeSource(
+                  id: 'nyaa:$lang',
+                  infoHash: lang,
+                  magnetUri: 'magnet:$lang',
+                  resolution: '1080p',
+                  videoCodec: 'avc',
+                  audioCodec: 'aac',
+                  languageKind: lang,
+                  sourcePlatform: 'nyaa',
+                  sizeBytes: 2,
+                  seeders: 1,
+                  leechers: 1,
+                ),
+            ],
+          );
+        });
+    await catalog.refreshHome();
+    await catalog.settings.updatePlaybackPreferences(dataSaver: true);
+    expect(await catalog.warmCard(card, 1), isNull);
+    expect(requests, 0);
+    await catalog.settings.updatePlaybackPreferences(dataSaver: false);
+    expect(await catalog.warmCard(card, 1), 2);
+    expect(
+      (await catalog.watchHomeSections().first).single.episodeNumbers[card.id],
+      1,
+    );
+    await catalog.settings.updatePlaybackPreferences(preferredLangs: ['vf']);
+    expect(
+      (await catalog.getEpisodeSources(episode.id))
+          .valueOrNull!
+          .defaultSource!
+          .languageKind,
+      'vf',
+    );
+    expect(requests, 1);
+    await db.customStatement('UPDATE cached_versions SET checked_at=0');
+    await catalog.warmEpisode(anime, episode);
+    expect(requests, 2);
+  });
+  test(
+    'accueil : 8/8 masqué, 9 diffusé insuffisant, 9 VOSTFR rétablit la série',
+    () async {
+      final catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
+      const ongoing = AnimeCard(
+        id: 'anilist:1',
+        canonicalTitle: 'Série',
+        kind: 'tv',
+        status: 'releasing',
+        episodeCount: 12,
+      );
+      const movie = AnimeCard(
+        id: 'anilist:2',
+        canonicalTitle: 'Film',
+        kind: 'movie',
+        status: 'finished',
+      );
+      final now = DateTime.now().toUtc();
+      HomeSection latest(int n) => HomeSection(
+        key: 'latest_episodes',
+        title: 'Sorties',
+        items: [ongoing],
+        episodeNumbers: {ongoing.id: n},
+        airedAt: {ongoing.id: now},
+      );
+      var published = 8;
+      when(() => metadata.home()).thenAnswer(
+        (_) async => [
+          const HomeSection(
+            key: 'top_month',
+            title: 'Top',
+            items: [ongoing, movie],
+          ),
+          latest(9),
+        ],
+      );
+      when(() => nyaa.published(any(), any()))
+          .thenAnswer((_) async => latest(published));
+      await catalog.refreshHome();
+      Future<void> seen(String id, int n, {bool undo = false}) =>
+          db.episodeProgressDao.upsert(
+            EpisodeProgressTableCompanion.insert(
+              episodeId: '$id:s1:e$n',
+              animeId: id,
+              isCompleted: Value(!undo),
+              isDeleted: Value(undo),
+              updatedAt: now,
+            ),
+          );
+      await seen(movie.id, 1);
+      for (var n = 1; n <= 4; n++) {
+        await seen(ongoing.id, n);
+      }
+      final progress = (await catalog.viewing())[ongoing.id]!;
+      expect(progress.fraction(ongoing), closeTo(1 / 3, .0001));
+      expect(progress.label(ongoing), '4/12 ép. · 33,3 %');
+      expect(progress.fraction(card), isNull);
+      expect(progress.label(card), '4 ép. vus');
+      await seen(ongoing.id, 4, undo: true);
+      for (var n = 1; n <= 8; n++) {
+        if (n != 4) await seen(ongoing.id, n);
+      }
+      expect(
+        (await catalog.watchHomeSections().first).first.items.map((c) => c.id),
+        [ongoing.id],
+      );
+      await seen(ongoing.id, 4);
+      expect(await catalog.watchHomeSections().first, isEmpty);
+      expect(
+        (await catalog.watchBrowseIndex().first).keys,
+        containsAll([ongoing.id, movie.id]),
+      );
+      await seen(ongoing.id, 4, undo: true);
+      expect(await catalog.watchHomeSections().first, isNotEmpty);
+      await seen(ongoing.id, 4);
+      await catalog.refreshHome();
+      expect(await catalog.watchHomeSections().first, isEmpty);
+      published = 9;
+      await catalog.refreshHome();
+      expect((await catalog.watchHomeSections().first).length, 2);
+    },
+  );
   test(
     'une ancienne rangée AniList sans publication ne doit jamais réapparaître',
     () async {
@@ -528,6 +928,7 @@ void main() {
         bannerImageUrl: 'hd',
         bannerUhd: false,
         synopsis: 'Distant',
+        episodeCount: 12,
       );
       await catalog.cache.upsertCards([remote]);
       when(() => metadata.artwork(id, movie: false)).thenAnswer(
@@ -548,6 +949,7 @@ void main() {
       await catalog.setAnimeOverride(
         id,
         title: 'Personnel',
+        numberOfEpisodes: 14,
         bannerPath: 'choix',
         synopsis: 'Résumé local',
       );
@@ -566,6 +968,7 @@ void main() {
       final saved = await catalog.cache.getCard(id);
       expect(saved?.bannerImageUrl, 'choix');
       expect(saved?.displayTitle, 'Personnel');
+      expect(saved?.episodeCount, 14);
       french = false;
       expect((await catalog.cache.getCard(id))?.synopsis, 'Résumé local');
     },
@@ -682,7 +1085,7 @@ void main() {
     expect((await catalog.cache.getCard(card.id))?.synopsis, 'Original');
     expect(
       (await catalog.cache.getAnime(card.id))!.episodes.single.overviewFr,
-      isNull,
+      'Résumé de l’épisode',
     );
     french = true;
     await catalog.setAnimeOverride(
@@ -858,18 +1261,33 @@ void main() {
         },
       ),
     );
-    final catalog = app.read(catalogRepositoryProvider);
-    final result = await catalog.getEpisodeSources(episode.id);
-    expect(result.valueOrNull?.episodeId, episode.id);
-    expect((await (catalog as LocalCatalog).watchBrowseIndex().first).keys, [
-      card.id,
+    final catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
+    await catalog.getAnime(card.id);
+    await Future.wait([
+      catalog.warmEpisode(anime, episode),
+      catalog.warmEpisode(anime, episode),
     ]);
-    final source = result.valueOrNull!.defaultSource!;
+    expect(paths.where((p) => p.endsWith('/sources')), hasLength(1));
     final before = paths.length;
+    app.invalidate(catalogRepositoryProvider);
+    final reopened = LocalCatalog(
+      profileKey: catalog.profileKey,
+      cache: catalog.cache,
+      store: catalog.store,
+      accounts: catalog.accounts,
+      metadata: catalog.metadata,
+      nyaa: catalog.nyaa,
+      settings: catalog.settings,
+      sync: catalog.sync,
+    );
+    final result = await reopened.getEpisodeSources(episode.id);
+    expect(result.valueOrNull?.episodeId, episode.id);
+    expect((await catalog.watchBrowseIndex().first).keys, [card.id]);
+    final source = result.valueOrNull!.defaultSource!;
     await catalog.getEpisodeSources(episode.id);
-    expect(paths.skip(before), ['/api/episodes/$ep/sources']);
+    expect(paths.skip(before), isEmpty);
     expect(
-      (await catalog.prepareStream(
+      (await reopened.prepareStream(
         episode.id,
         releaseId: source.id,
       )).valueOrNull?.url,
@@ -877,12 +1295,18 @@ void main() {
     );
     await app.read(pluginStoreProvider).save(api.change(enabled: false));
     expect(await catalog.watchBrowseIndex().first, isEmpty);
+    expect(await catalog.cachedSourceCount(card.id, episode.id), isNull);
     expect(
       (await catalog.prepareStream(episode.id, releaseId: source.id)).isErr,
       isTrue,
     );
-    expect(paths, hasLength(5));
+    expect(paths, hasLength(4));
+    await app
+        .read(pluginStoreProvider)
+        .save(api.change(enabled: true, url: 'https://autre.example'));
+    expect(await catalog.cachedSourceCount(card.id, episode.id), isNull);
     await app.read(pluginStoreProvider).save(api.change(enabled: true));
+    expect(await catalog.cachedSourceCount(card.id, episode.id), 1);
     final results = (await catalog.searchEverywhere('Exemple')).valueOrNull!;
     expect(
       results.map((h) => h.animeId),
@@ -1144,7 +1568,6 @@ void main() {
       '/api/anime/$raw',
       '/api/episodes/$ep/sources',
       '/api/anime/$raw',
-      '/api/episodes/$ep/sources',
       '/api/episodes/$ep/stream',
     ]);
   });

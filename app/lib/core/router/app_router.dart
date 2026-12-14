@@ -170,7 +170,9 @@ CustomTransitionPage<void> _fade(GoRouterState state, Widget child) {
     key: state.pageKey,
     transitionDuration: const Duration(milliseconds: 100),
     reverseTransitionDuration: const Duration(milliseconds: 90),
-    child: child,
+    child: state.uri.path.startsWith('/settings/')
+        ? EscapeBack(fallback: '/settings', child: child)
+        : child,
     transitionsBuilder: (context, animation, _, child) =>
         MediaQuery.disableAnimationsOf(context) ||
             MediaQuery.accessibleNavigationOf(context)

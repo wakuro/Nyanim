@@ -21,7 +21,9 @@ class PosterCard extends StatefulWidget {
     required this.card,
     required this.onTap,
     this.onPlay,
+    this.onMarkWatched,
     this.progress,
+    this.progressLabel,
     this.badge,
     this.subtitle,
     this.width,
@@ -30,9 +32,11 @@ class PosterCard extends StatefulWidget {
   final AnimeCard card;
   final VoidCallback onTap;
   final VoidCallback? onPlay;
+  final VoidCallback? onMarkWatched;
 
-  /// Fraction 0..1 — affiche une barre de reprise sous l'affiche.
+  /// Saison terminée ou, pour un film, fraction temporelle.
   final double? progress;
+  final String? progressLabel;
 
   /// Pastille en haut à droite (« ÉP. 12 », « NOUVEAU »).
   final String? badge;
@@ -60,185 +64,194 @@ class _PosterCardState extends State<PosterCard> {
     final card = RepaintBoundary(
       child: Semantics(
         button: true,
-        child: FocusableActionDetector(
-          mouseCursor: SystemMouseCursors.click,
-          onShowHoverHighlight: (value) => setState(() => _hovered = value),
-          onShowFocusHighlight: (value) => setState(() => _focused = value),
-          actions: {
-            ActivateIntent: CallbackAction<ActivateIntent>(
-              onInvoke: (_) {
-                widget.onTap();
-                return null;
-              },
-            ),
-          },
-          child: GestureDetector(
-            onTap: widget.onTap,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // L'affiche se dimensionne sur la **largeur** de la carte,
-                // jamais sur la hauteur que le titre veut bien lui laisser.
-                //
-                // Elle vivait dans un `Expanded` : un titre sur deux lignes
-                // rognait la hauteur restante, et le rapport 2:3 étant
-                // imposé, l'affiche devenait d'autant plus étroite. Deux
-                // cartes voisines n'avaient donc pas la même taille selon la
-                // longueur de leur titre.
-                TiltCard(
-                  child: AnimatedContainer(
-                    duration: fade,
-                    curve: Motion.standard,
-                    // Au premier plan : aucun décalage de l’affiche ou des
-                    // cibles du pointeur quand la carte reçoit le focus.
-                    foregroundDecoration: BoxDecoration(
-                      borderRadius: Radii.rMd,
-                      border: _focused
-                          ? Border.all(
-                              color: Theme.of(context).colorScheme.primary,
-                              width: 3,
-                              strokeAlign: BorderSide.strokeAlignCenter,
-                            )
-                          : null,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: Radii.rMd,
-                      boxShadow: [
-                        BoxShadow(
-                          color: p.clayShadow.withValues(
-                            alpha: _hovered ? 0.62 : 0.34,
-                          ),
-                          blurRadius: _hovered ? 34 : 18,
-                          spreadRadius: -6,
-                          offset: Offset(0, _hovered ? 18 : 8),
-                        ),
-                        if (_hovered)
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: FocusableActionDetector(
+            mouseCursor: SystemMouseCursors.click,
+            onShowFocusHighlight: (value) => setState(() => _focused = value),
+            actions: {
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) {
+                  widget.onTap();
+                  return null;
+                },
+              ),
+            },
+            child: GestureDetector(
+              onTap: widget.onTap,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // L'affiche se dimensionne sur la **largeur** de la carte,
+                  // jamais sur la hauteur que le titre veut bien lui laisser.
+                  //
+                  // Elle vivait dans un `Expanded` : un titre sur deux lignes
+                  // rognait la hauteur restante, et le rapport 2:3 étant
+                  // imposé, l'affiche devenait d'autant plus étroite. Deux
+                  // cartes voisines n'avaient donc pas la même taille selon la
+                  // longueur de leur titre.
+                  TiltCard(
+                    child: AnimatedContainer(
+                      duration: fade,
+                      curve: Motion.standard,
+                      // Au premier plan : aucun décalage de l’affiche ou des
+                      // cibles du pointeur quand la carte reçoit le focus.
+                      foregroundDecoration: BoxDecoration(
+                        borderRadius: Radii.rMd,
+                        border: _focused
+                            ? Border.all(
+                                color: Theme.of(context).colorScheme.primary,
+                                width: 3,
+                                strokeAlign: BorderSide.strokeAlignCenter,
+                              )
+                            : null,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: Radii.rMd,
+                        boxShadow: [
                           BoxShadow(
-                            color: tone.withValues(alpha: 0.40),
-                            blurRadius: 40,
-                            spreadRadius: -12,
-                            offset: const Offset(0, 12),
+                            color: p.clayShadow.withValues(
+                              alpha: _hovered ? 0.62 : 0.34,
+                            ),
+                            blurRadius: _hovered ? 34 : 18,
+                            spreadRadius: -6,
+                            offset: Offset(0, _hovered ? 18 : 8),
                           ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: Radii.rMd,
-                      child: AspectRatio(
-                        aspectRatio: MediaRatio.poster,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            SmartImage(
-                              url: widget.card.coverImageUrl,
-                              tone: tone,
+                          if (_hovered)
+                            BoxShadow(
+                              color: tone.withValues(alpha: 0.40),
+                              blurRadius: 40,
+                              spreadRadius: -12,
+                              offset: const Offset(0, 12),
                             ),
-                            _HoverScrim(visible: _hovered, palette: p),
-                            // Nature de l'œuvre et note occupent **le même**
-                            // coin, et se relaient : la nature au repos (un
-                            // film glissé entre deux séries ne se distingue
-                            // qu'après coup), la note au survol. Les deux
-                            // étaient auparavant posées là en même temps,
-                            // l'une par-dessus l'autre.
-                            Positioned(
-                              top: Space.xs,
-                              left: Space.xs,
-                              child: AnimatedOpacity(
-                                duration: fade,
-                                opacity: _hovered ? 0 : 1,
-                                child: ClayBadge(
-                                  label: kindLabel(widget.card.kind)
-                                      .toUpperCase(),
-                                  tone: kindTone(p, widget.card.kind),
-                                  onImage: true,
-                                ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: Radii.rMd,
+                        child: AspectRatio(
+                          aspectRatio: MediaRatio.poster,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              SmartImage(
+                                url: widget.card.coverImageUrl,
+                                tone: tone,
                               ),
-                            ),
-                            if (widget.badge != null)
-                              Positioned(
-                                top: Space.xs,
-                                right: Space.xs,
-                                child: ClayBadge(
-                                  label: widget.badge!,
-                                  tone: p.accentGlow,
-                                  onImage: true,
-                                ),
-                              ),
-                            if (ratingLabel(widget.card.averageScore)
-                                case final score?)
+                              _HoverScrim(visible: _hovered, palette: p),
+                              // Nature de l'œuvre et note occupent **le même**
+                              // coin, et se relaient : la nature au repos (un
+                              // film glissé entre deux séries ne se distingue
+                              // qu'après coup), la note au survol. Les deux
+                              // étaient auparavant posées là en même temps,
+                              // l'une par-dessus l'autre.
                               Positioned(
                                 top: Space.xs,
                                 left: Space.xs,
                                 child: AnimatedOpacity(
                                   duration: fade,
-                                  opacity: _hovered ? 1 : 0,
+                                  opacity: _hovered ? 0 : 1,
                                   child: ClayBadge(
-                                    label: score,
-                                    icon: Icons.star_rounded,
-                                    tone: p.accentGlow,
+                                    label: kindLabel(widget.card.kind)
+                                        .toUpperCase(),
+                                    tone: kindTone(p, widget.card.kind),
                                     onImage: true,
                                   ),
                                 ),
                               ),
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 0,
-                              child: AnimatedSlide(
-                                duration: reduced ? Duration.zero : Motion.base,
-                                curve: Motion.emphasized,
-                                offset: Offset(0, _hovered ? 0 : 0.6),
-                                child: AnimatedOpacity(
-                                  duration: fade,
-                                  opacity: _hovered ? 1 : 0,
-                                  child: IgnorePointer(
-                                    ignoring: !_hovered,
-                                    child: _HoverActions(
-                                      onPlay: widget.onPlay,
-                                      onInfo: widget.onTap,
+                              if (widget.badge != null)
+                                Positioned(
+                                  top: Space.xs,
+                                  right: Space.xs,
+                                  child: ClayBadge(
+                                    label: widget.badge!,
+                                    tone: p.accentGlow,
+                                    onImage: true,
+                                  ),
+                                ),
+                              if (ratingLabel(widget.card.averageScore)
+                                  case final score?)
+                                Positioned(
+                                  top: Space.xs,
+                                  left: Space.xs,
+                                  child: AnimatedOpacity(
+                                    duration: fade,
+                                    opacity: _hovered ? 1 : 0,
+                                    child: ClayBadge(
+                                      label: score,
+                                      icon: Icons.star_rounded,
+                                      tone: p.accentGlow,
+                                      onImage: true,
                                     ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            if (widget.progress != null && widget.progress! > 0)
-                              Positioned(
-                                left: Space.xs,
-                                right: Space.xs,
-                                bottom: Space.xs,
-                                child: ClayProgressBar(
-                                  value: widget.progress!,
-                                  height: 4,
+                              if (_hovered || _focused)
+                                Positioned(
+                                  left: 0,
+                                  right: 0,
+                                  bottom: 0,
+                                  child: _HoverActions(
+                                    onPlay: widget.onPlay,
+                                    onMarkWatched: widget.onMarkWatched,
+                                    onInfo: widget.onTap,
+                                  ),
                                 ),
-                              ),
-                          ],
+                              if (widget.progressLabel case final label?)
+                                if (!_hovered && !_focused)
+                                  Positioned(
+                                    bottom: Space.md,
+                                    left: Space.xs,
+                                    right: Space.xs,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: ClayBadge(
+                                        label: label,
+                                        onImage: true,
+                                      ),
+                                    ),
+                                  ),
+                              if (widget.progress != null &&
+                                  widget.progress! > 0)
+                                Positioned(
+                                  left: Space.xs,
+                                  right: Space.xs,
+                                  bottom: Space.xs,
+                                  child: ClayProgressBar(
+                                    value: widget.progress!,
+                                    height: 4,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: Space.xs + 2),
-                Text(
-                  widget.card.displayTitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    color: _hovered
-                        ? (p.isDark ? p.accentGlow : p.brandDeep)
-                        : p.textHigh,
+                  const SizedBox(height: Space.xs + 2),
+                  Text(
+                    widget.card.displayTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: _hovered
+                          ? (p.isDark ? p.accentGlow : p.brandDeep)
+                          : p.textHigh,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  widget.subtitle ?? _subtitle(widget.card),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                // Absorbe la hauteur restante quand le titre tient sur une
-                // seule ligne : les cartes se terminent alors toutes à la
-                // même hauteur, sans que l'affiche ait à s'étirer.
-                const Spacer(),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.subtitle ?? _subtitle(widget.card),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  // Absorbe la hauteur restante quand le titre tient sur une
+                  // seule ligne : les cartes se terminent alors toutes à la
+                  // même hauteur, sans que l'affiche ait à s'étirer.
+                  const Spacer(),
+                ],
+              ),
             ),
           ),
         ),
@@ -288,10 +301,11 @@ class _HoverScrim extends StatelessWidget {
 }
 
 class _HoverActions extends StatelessWidget {
-  const _HoverActions({this.onPlay, this.onInfo});
+  const _HoverActions({this.onPlay, this.onInfo, this.onMarkWatched});
 
   final VoidCallback? onPlay;
   final VoidCallback? onInfo;
+  final VoidCallback? onMarkWatched;
 
   @override
   Widget build(BuildContext context) {
@@ -307,15 +321,19 @@ class _HoverActions extends StatelessWidget {
               onTap: onPlay!,
               background: p.accentSoft,
               foreground: p.onAccent,
-              tooltip: 'Reprendre',
+              tooltip: onMarkWatched == null ? 'Reprendre' : 'Lire',
             ),
           const Spacer(),
           _RoundAction(
-            icon: Icons.info_outline_rounded,
-            onTap: onInfo ?? () {},
+            icon: onMarkWatched == null
+                ? Icons.info_outline_rounded
+                : Icons.check_rounded,
+            onTap: onMarkWatched ?? onInfo ?? () {},
             background: p.surfaceHigh.withValues(alpha: 0.86),
             foreground: p.textHigh,
-            tooltip: 'Voir la fiche',
+            tooltip: onMarkWatched == null
+                ? 'Voir la fiche'
+                : 'Marquer comme vu',
           ),
         ],
       ),
@@ -342,18 +360,28 @@ class _RoundAction extends StatelessWidget {
   Widget build(BuildContext context) {
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        onTap: onTap,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: ClaySurface(
-            control: true,
-            width: 34,
-            height: 34,
-            color: background,
-            borderRadius: Radii.rPill,
-            depth: Depth.floating,
-            child: Center(child: Icon(icon, size: 19, color: foreground)),
+      child: FocusableActionDetector(
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              onTap();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          onTap: onTap,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: ClaySurface(
+              control: true,
+              width: 34,
+              height: 34,
+              color: background,
+              borderRadius: Radii.rPill,
+              depth: Depth.floating,
+              child: Center(child: Icon(icon, size: 19, color: foreground)),
+            ),
           ),
         ),
       ),

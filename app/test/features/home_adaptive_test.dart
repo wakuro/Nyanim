@@ -19,6 +19,7 @@ import 'package:anima/features/home/widgets/continue_watching_rail.dart';
 import 'package:anima/features/search/browse_index.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -181,7 +182,7 @@ void main() {
       router.pop();
       await t.pumpAndSettle();
       expect(t.getTopLeft(tile).dy, y);
-      router.pop();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
       expect(find.text('Voir tout'), findsOneWidget);
     },
@@ -306,6 +307,47 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+  testWidgets('dernier ajout : validation au survol du bon épisode', (t) async {
+    String? watched;
+    await mount(
+      t,
+      const HomeScreen(),
+      overrides: [
+        homeRepositoryProvider.overrideWithValue(_Repository()),
+        catalogRepositoryProvider.overrideWithValue(_Catalog()),
+        homeRefreshProvider.overrideWith((_) async {}),
+        heroItemsProvider.overrideWith((_) => []),
+        continueWatchingProvider.overrideWith((_) => Stream.value([])),
+        markEpisodeWatchedProvider.overrideWithValue((item) async {
+          watched = item.episodeId;
+        }),
+        homeSectionsProvider.overrideWith(
+          (_) => Stream.value([
+            HomeSection(
+              key: 'latest_episodes',
+              title: 'Sorties',
+              items: [premium('anilist:1')],
+              episodeNumbers: const {'anilist:1': 11},
+              airedAt: {'anilist:1': DateTime.now()},
+            ),
+          ]),
+        ),
+      ],
+    );
+    final mark = find.byTooltip('Marquer comme vu');
+    expect(mark, findsNothing);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(
+      t.getCenter(find.text('ÉP. 11')) + const Offset(-40, 80),
+    );
+    await t.pumpAndSettle();
+    expect(mark, findsOneWidget);
+    await t.tap(mark);
+    await t.pump();
+    expect(watched, 'anilist:1:s1:e11');
+  });
   test('notes sur dix, corrections historiques et absence de vote', () {
     expect(ratingLabel(8.823), '8.8');
     expect(ratingLabel(88), '8.8');
@@ -847,14 +889,27 @@ void main() {
         ),
         size: const Size(360, 720),
       );
+      final mark = find.byTooltip('Marquer comme vu');
+      expect(mark, findsNothing);
+      expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(t.getCenter(find.byType(SmartImage)));
+      await t.pumpAndSettle();
+      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+      await mouse.moveTo(t.getCenter(mark));
+      await t.pumpAndSettle();
+      expect(t.getSize(mark).shortestSide, greaterThanOrEqualTo(48));
+      await t.tap(mark);
+      await mouse.moveTo(Offset.zero);
+      await t.pumpAndSettle();
+      expect(mark, findsNothing);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.sendKeyEvent(LogicalKeyboardKey.enter);
       await t.pumpAndSettle();
       await t.tap(find.text(item.animeTitle));
-      final mark = find.byTooltip('Marquer comme vu');
-      expect(t.getSize(mark).shortestSide, greaterThanOrEqualTo(48));
-      await t.tap(mark);
-      expect(actions, ['reprise:ep', 'fiche:a', 'vu:ep']);
+      expect(actions, ['vu:ep', 'reprise:ep', 'fiche:a']);
     },
   );
 
