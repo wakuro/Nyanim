@@ -33,6 +33,7 @@ void main() {
     WidgetTester t, {
     bool demo = false,
     bool connected = false,
+    String server = 'https://account.test',
   }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1440, 900);
@@ -55,6 +56,11 @@ void main() {
           builder: (_, _) => const RegisterScreen(),
         ),
         GoRoute(path: '/home', builder: (_, _) => const Text('Accueil local')),
+        GoRoute(path: '/settings', builder: (_, _) => const Text('Réglages')),
+        GoRoute(
+          path: '/settings/taste',
+          builder: (_, _) => const Text('Goûts'),
+        ),
       ],
     );
     addTearDown(router.dispose);
@@ -63,7 +69,7 @@ void main() {
         overrides: [
           appConfigProvider.overrideWithValue(
             AppConfig(
-              apiBaseUrl: 'https://account.invalid',
+              apiBaseUrl: server,
               environment: AppEnvironment.dev,
               demo: demo,
             ),
@@ -143,11 +149,13 @@ void main() {
   ) async {
     await open(t);
     expect(accountClients, 0);
-    expect(find.text('Invité'), findsOneWidget);
+    expect(find.text('Profil local'), findsOneWidget);
+    expect(find.text('Mode invité'), findsOneWidget);
+    expect(find.textContaining('enregistrés sur cet appareil'), findsOneWidget);
     expect(find.text('42'), findsOneWidget);
     expect(find.text('Se déconnecter'), findsNothing);
     expect(find.text(importLabel), findsNothing);
-    await tap(t, 'Synchroniser mes appareils');
+    await tap(t, 'Se connecter');
     expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.text('Continuer sans compte'), findsOneWidget);
     await tap(t, 'Pas encore de compte ? En créer un');
@@ -157,11 +165,44 @@ void main() {
     verifyNoMoreInteractions(auth);
   });
 
+  testWidgets('inscription accessible depuis le profil invité', (t) async {
+    await open(t, server: 'http://localhost:8000');
+    await tap(t, 'Créer un compte');
+    expect(find.byType(RegisterScreen), findsOneWidget);
+    verifyNoMoreInteractions(auth);
+  });
+
+  testWidgets(
+    'sans serveur, le profil propose uniquement des actions locales',
+    (t) async {
+      await open(t, server: 'https://sync.invalid');
+      expect(find.textContaining('sans compte'), findsOneWidget);
+      expect(find.text('Se connecter'), findsNothing);
+      expect(find.text('Créer un compte'), findsNothing);
+      expect(find.text('42'), findsOneWidget);
+      expect(find.text('Mes goûts'), findsOneWidget);
+      await tap(t, 'Paramètres');
+      expect(find.text('Réglages'), findsOneWidget);
+      expect(accountClients, 0);
+      verifyNoMoreInteractions(auth);
+    },
+  );
+
+  testWidgets('une URL invalide permet toujours de modifier ses goûts', (
+    t,
+  ) async {
+    await open(t, server: 'aucun serveur');
+    expect(find.text('Se connecter'), findsNothing);
+    await tap(t, 'Mes goûts');
+    expect(find.text('Goûts'), findsOneWidget);
+  });
+
   testWidgets('démo sans accès au compte ni transfert réel', (t) async {
     await open(t, demo: true);
     expect(accountClients, 0);
     expect(find.text('Démo'), findsOneWidget);
-    expect(find.text('Synchroniser mes appareils'), findsNothing);
+    expect(find.text('Se connecter'), findsNothing);
+    expect(find.text('Créer un compte'), findsNothing);
     expect(find.text(importLabel), findsNothing);
   });
 
@@ -170,7 +211,8 @@ void main() {
     (t) async {
       await open(t, connected: true);
       expect(find.text('Lou'), findsOneWidget);
-      expect(find.text('Synchroniser mes appareils'), findsNothing);
+      expect(find.text('Se connecter'), findsNothing);
+      expect(find.text('Créer un compte'), findsNothing);
       await tap(t, importLabel);
       expect(find.text('Importer'), findsOneWidget);
       await tap(t, 'Annuler');

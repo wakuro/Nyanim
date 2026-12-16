@@ -17,9 +17,13 @@ Tu as vu les huit épisodes disponibles d’une saison qui en comptera douze ? L
 
 Pour découvrir les sorties de la semaine, **Derniers épisodes sortis** regroupe les publications VOSTFR de Tsundere-Raws. Une série y apparaît une seule fois, même si l’épisode existe en plusieurs qualités.
 
+Nyanim vérifie les sorties toutes les cinq minutes, même en cours de lecture ou quand la fenêtre est réduite. Si le système suspend l’application, la vérification reprend au réveil.
+
 ## Reprendre un épisode
 
 La fiche indique où tu t’es arrêté et les versions disponibles pour chaque épisode. Nyanim commence à chercher les sources dès l’ouverture de la fiche. Tu peux choisir la VF par défaut ou changer de version en cours de lecture sans perdre ta place.
+
+Dès que **Passer le générique de fin** apparaît, l’épisode ou le film est marqué comme vu. Sans générique identifié, Nyanim attend la fin de la vidéo. Si un autre animé similaire est disponible en VOSTFR, sa lecture démarre après 15 secondes. Choisis **Annuler** pour rester sur le générique ou **Retour** pour retrouver l’accueil à jour.
 
 ![Fiche de Frieren avec reprise du deuxième épisode à 9 min 32 s et choix des sources par épisode](docs/images/fiche.jpg)
 

@@ -11,6 +11,7 @@ import '../../core/platform/window_mode.dart';
 import '../../core/result.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/local/local_torrent_engine.dart';
+import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../domain/repositories/sync_repository.dart';
@@ -24,6 +25,7 @@ import 'playback_recovery.dart';
 import 'skip_segments.dart';
 import 'widgets/player_loader.dart';
 import 'widgets/player_controls.dart';
+import 'widgets/premiere_card.dart';
 import 'widgets/source_panel.dart';
 import 'widgets/torrent_file_dialog.dart';
 
@@ -99,7 +101,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   StreamSubscription<bool>? _playingSub;
   final _watchTime = Stopwatch();
   DateTime? _startedAt;
-  bool _completed = false;
+  DateTime? _completedAt;
+  bool get _completed => _completedAt != null;
+  Future<void>? _completionWrite;
+  bool _dismissed = false;
+  bool _atEnd = false;
+  bool get _canSuggest =>
+      _completed && !_dismissed && (_atEnd || _session.player.state.playing);
+  int _sourceGeneration = 0;
   int _requestedStartAt = 0;
   double? _requestedPosition;
   int _lastPersistedPosition = 0;
@@ -111,7 +120,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// Les génériques qu'on sait sauter, et celui où l'on se trouve.
   List<SkipSegment> _skips = const [];
   SkipSegment? _skipNow;
-  StreamSubscription<Duration>? _positionSub;
 
   /// Surveillance du tampon.
   ///
@@ -175,7 +183,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _progressTimer?.cancel();
     _idleTimer?.cancel();
     _stallTimer?.cancel();
-    unawaited(_positionSub?.cancel());
     unawaited(_bufferingSub?.cancel());
     _localTorrent?.dispose();
     unawaited(_stopPlayer());
@@ -197,7 +204,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   // ── Synchronisation ───────────────────────────────────────────────────
 
-  void _persistProgress({required bool completed}) {
+  void _persistProgress({required bool completed, bool ending = false}) {
     final animeId = widget.animeId;
     if (_leaving ||
         animeId == null ||
@@ -220,18 +227,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     } catch (_) {
       // On garde le dernier repère confirmé.
     }
-    _completed |= _checkpoint.finished(completed, _lastKnownDuration);
+    final finishedNow =
+        !_completed &&
+        (ending || _checkpoint.finished(completed, _lastKnownDuration));
+    if (finishedNow) {
+      ref.invalidate(similarPremiereProvider(animeId));
+      setState(() => _completedAt = DateTime.now().toUtc());
+    }
     final position = _checkpoint.seconds;
     final duration = _lastKnownDuration;
 
-    _sync.upsertEpisodeProgress(
+    final write = _sync.upsertEpisodeProgress(
       UserEpisodeProgress(
         episodeId: widget.episodeId,
         animeId: animeId,
         progressSeconds: position,
         durationSeconds: duration == 0 ? null : duration,
         isCompleted: _completed,
-        completedAt: _completed ? DateTime.now().toUtc() : null,
+        completedAt: _completedAt,
         // Les anciennes versions enregistraient aussi le choix automatique.
         preferredReleaseId: _manual ? 'manual:${_currentSource!.id}' : null,
         preferredAudioLang: _manual ? _currentAudioLang : null,
@@ -239,6 +252,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       ),
     );
 
+    if (finishedNow) _completionWrite = write;
     // Même cumul à chaque sauvegarde, sans les pauses ni les changements de source.
     _sync.pushWatchSession(
       clientSessionId: session.clientSessionId,
@@ -334,6 +348,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     String? manualAudio,
   }) async {
     if (!_active || _preparing) return;
+    _sourceGeneration++;
+    _skips = const [];
+    _skipNow = null;
+    if (_completed) _dismissed = true;
     _watchTime.stop();
     unawaited(_completionSub?.cancel());
     unawaited(_playingSub?.cancel());
@@ -387,7 +405,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         final stream = result.valueOrNull;
         if (stream != null) setState(() => _waitingForFrame = true);
         final preparationMs = attempt.elapsedMilliseconds;
-        if (stream != null && _videoController == null) {
+        if (stream != null &&
+            _videoController == null &&
+            session.player.platform != null) {
           setState(() => _videoController = VideoController(session.player));
           // Monter la texture avant de demander la première image à mpv.
           await WidgetsBinding.instance.endOfFrame;
@@ -431,11 +451,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
     session.markPlaying(selected.id);
     _startedAt ??= DateTime.now().toUtc();
-    _playingSub = session.player.stream.playing.listen((_) => _updateClock());
+    _playingSub = session.player.stream.playing.listen((_) {
+      _updateClock();
+      if (_active && _completed && !_dismissed) setState(() {});
+    });
     _completionSub = session.player.stream.completed.listen((finished) {
       if (finished && _active && !_preparing) {
         _watchTime.stop();
         _persistProgress(completed: true);
+        if (_checkpoint.finished(true, _lastKnownDuration)) {
+          setState(() => _atEnd = true);
+        }
       }
     });
     _checkpoint = PlaybackCheckpoint(startAt)
@@ -446,6 +472,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _checkpoint.observe(position);
         final duration = session.player.state.duration.inSeconds;
         if (duration > 0) _lastKnownDuration = duration;
+        _updateSegment(position);
       }
     });
     _errorMonitor = PlaybackErrorMonitor(
@@ -512,7 +539,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       });
     });
 
-    unawaited(_loadSkips(session));
+    unawaited(_loadSkips(session, _sourceGeneration));
   }
 
   void _updateClock() {
@@ -576,28 +603,42 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// Les chapitres du fichier décrivent **ce montage** ; les bornes d'AniSkip
   /// décrivent l'épisode en général. Quand les deux existent, les premières
   /// sont plus justes — d'où l'ordre, et non l'inverse.
-  Future<void> _loadSkips(PlayerSession session) async {
+  Future<void> _loadSkips(PlayerSession session, int generation) async {
     final duree = session.player.state.duration;
-    var segments = segmentsFromChapters(await session.chapters(), duree);
+    final segments = segmentsFromChapters(await session.chapters(), duree);
 
-    if (!mounted) return;
-    if (segments.isEmpty) {
+    if (!_active || generation != _sourceGeneration) return;
+    _skips = segments;
+    _updateSegment(session.player.state.position);
+    if (!segments.any((s) => s.kind == 'ed')) {
       final result = await ref
           .read(catalogRepositoryProvider)
-          .getEpisodeSkips(widget.episodeId);
-      segments = result.valueOrNull ?? const [];
+          .getEpisodeSkips(widget.episodeId, releaseId: _currentSource?.id);
+      if (!_active || generation != _sourceGeneration) return;
+      _skips = [
+        ...segments,
+        ...?result.valueOrNull?.where(
+          (s) => !segments.any((local) => local.kind == s.kind),
+        ),
+      ];
+      _updateSegment(session.player.state.position);
     }
-    if (!mounted || segments.isEmpty) return;
+  }
 
-    setState(() => _skips = segments);
-
-    // Le suivi ne s'abonne qu'une fois qu'il y a quelque chose à suivre :
-    // une reconstruction par seconde sur un écran qui n'a aucun générique à
-    // proposer serait payée pour rien.
-    _positionSub ??= session.player.stream.position.listen((position) {
-      final dans = segmentAt(_skips, position);
-      if (dans != _skipNow && mounted) setState(() => _skipNow = dans);
-    });
+  void _updateSegment(Duration position) {
+    // Revoir une scène coupe l'enchaînement, sans effacer le statut vu.
+    if (_completed && !_dismissed) {
+      final ending = _skips.where((s) => s.kind == 'ed').firstOrNull;
+      final boundary =
+          ending?.start ?? Duration(seconds: _lastKnownDuration - 2);
+      if (position < boundary) setState(() => _dismissed = true);
+    }
+    final segment = segmentAt(_skips, position);
+    if (segment == _skipNow) return;
+    setState(() => _skipNow = segment);
+    if (!_completed && segment?.kind == 'ed') {
+      _persistProgress(completed: false, ending: true);
+    }
   }
 
   /// Saute le générique en cours, s'il y en a un. Lié à la touche « S ».
@@ -779,6 +820,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _leave() {
     if (_leaving) return;
+    if (_completed) {
+      unawaited(_finishAndGo('/home'));
+      return;
+    }
     _endPlayback();
     final animeId = widget.animeId;
     if (context.canPop()) {
@@ -786,6 +831,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     } else {
       context.go(animeId == null ? '/home' : '/catalog/$animeId');
     }
+  }
+
+  Future<void> _finishAndGo(String route) async {
+    if (!_active) return;
+    _endPlayback();
+    try {
+      await _completionWrite;
+    } finally {
+      if (mounted) context.go(route);
+    }
+  }
+
+  void _playPremiere(Premiere next) {
+    if (!_active ||
+        !_canSuggest ||
+        _sourcesOpen ||
+        _menuOpen ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    unawaited(
+      _finishAndGo('/player/${next.episodeId}?animeId=${next.card.id}'),
+    );
   }
 
   void _changeEpisode(Episode target) {
@@ -868,7 +936,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         // quitter la lecture au premier appui surprendrait.
         if (_sourcesOpen) {
           setState(() => _sourcesOpen = false);
-        } else if (_fullScreen.isFullScreen) {
+        } else if (!_completed && _fullScreen.isFullScreen) {
           unawaited(_toggleFullScreen());
         } else {
           _leave();
@@ -883,8 +951,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope(
+    canPop: !_completed,
     onPopInvokedWithResult: (didPop, _) {
-      if (didPop) _endPlayback();
+      if (didPop) {
+        _endPlayback();
+      } else if (_completed) {
+        _leave();
+      }
     },
     child: _buildPlayer(context),
   );
@@ -897,6 +970,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final session = ref.watch(playerSessionProvider(widget.episodeId));
 
     final animeId = widget.animeId;
+    final premiere = animeId != null && _currentSource != null && !_dismissed
+        ? ref.watch(similarPremiereProvider(animeId)).asData?.value
+        : null;
     final detail = animeId == null
         ? null
         : ref.watch(animeDetailProvider(animeId)).valueOrNull;
@@ -1071,19 +1147,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             const SubtitleViewConfiguration(visible: false),
                       ),
                     ),
-                  // Le bouton de saut, au-dessus de la vidéo mais sous les
-                  // commandes : il se montre et se cache indépendamment de
-                  // l'habillage, parce qu'un générique arrive souvent alors
-                  // qu'on a laissé la barre s'effacer.
-                  if (_currentSource != null && _skipNow != null)
-                    Positioned(
-                      right: Space.xl,
-                      bottom: _controlsVisible || _sourcesOpen ? 132 : Space.xl,
-                      child: _SkipButton(
-                        label: _skipNow!.label,
-                        onPressed: _skipCurrentSegment,
-                      ),
-                    ),
                   if (_buffering &&
                       !_preparing &&
                       _currentSource != null &&
@@ -1114,7 +1177,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                 '${episodeTitle == null ? '' : ' · $episodeTitle'}',
                       visible: _controlsVisible && !_sourcesOpen,
                       onMenuChanged: (open) {
-                        _menuOpen = open;
+                        if (_active) setState(() => _menuOpen = open);
                         if (!open && _active) _restartIdleTimer();
                       },
                       onPrevious: index > 0
@@ -1130,6 +1193,52 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       },
                       fullScreen: window.isFullScreen,
                       onToggleFullScreen: _toggleFullScreen,
+                    ),
+                  if (_currentSource != null &&
+                      !_sourcesOpen &&
+                      !_menuOpen &&
+                      !_preparing &&
+                      (_skipNow != null || _canSuggest && premiere != null))
+                    Positioned.fill(
+                      child: SafeArea(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            12,
+                            _controlsVisible ? 58 : 12,
+                            12,
+                            _controlsVisible ? 110 : 16,
+                          ),
+                          child: Align(
+                            alignment: Alignment.bottomRight,
+                            child: SingleChildScrollView(
+                              reverse: true,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_skipNow != null)
+                                    _SkipButton(
+                                      label: _skipNow!.label,
+                                      onPressed: _skipCurrentSegment,
+                                    ),
+                                  if (_canSuggest && premiere != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        top: Space.sm,
+                                      ),
+                                      child: PremiereCard(
+                                        card: premiere.card,
+                                        onPlay: () => _playPremiere(premiere),
+                                        onCancel: () =>
+                                            setState(() => _dismissed = true),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   if (_playbackError case final error?)
                     _PlayerMessage(
@@ -1385,7 +1494,12 @@ class _SkipButton extends StatelessWidget {
               children: [
                 Icon(Icons.fast_forward_rounded, size: 18, color: p.accentGlow),
                 const SizedBox(width: Space.xs),
-                Text(label, style: Theme.of(context).textTheme.titleSmall),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
                 const SizedBox(width: Space.xs),
                 // Le raccourci est écrit sur le bouton : c'est le seul
                 // endroit où l'on peut l'apprendre au moment où il sert.

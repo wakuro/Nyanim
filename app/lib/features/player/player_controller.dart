@@ -8,9 +8,28 @@ import '../../core/result.dart';
 import '../../data/local/local_torrent_engine.dart';
 import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/episode.dart';
+import '../catalog/catalog_controller.dart';
 import 'playback_recovery.dart';
 import 'skip_segments.dart';
 import 'track_policy.dart';
+
+final similarPremiereProvider = FutureProvider.autoDispose
+    .family<Premiere?, String>((ref, id) async {
+      final catalog = ref.watch(catalogRepositoryProvider);
+      if (catalog is! LocalCatalog) return null;
+      final queue = ref.watch(sourceQueueProvider);
+      var stopped = false;
+      ref.onDispose(() => stopped = true);
+      return catalog.similarPremiere(
+        id,
+        prepare: (card) => queue.run(
+          '${card.id}:s1:e1',
+          2,
+          () => !stopped,
+          () => catalog.warmCard(card, 1),
+        ),
+      );
+    });
 
 final localTorrentFactoryProvider = Provider<LocalTorrentEngine? Function()>((
   ref,

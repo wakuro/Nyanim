@@ -38,7 +38,7 @@ class ProfileScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
     final guest = ref.watch(localOnlyProvider);
-    final demo = ref.watch(appConfigProvider).demo;
+    final config = ref.watch(appConfigProvider);
     final compte = guest ? null : ref.watch(currentUserProvider);
     final pseudo = compte == null
         ? 'Invité'
@@ -112,7 +112,8 @@ class ProfileScreen extends ConsumerWidget {
                       stacked: c.maxWidth < 980,
                       loading: compte?.isLoading ?? false,
                       guest: guest,
-                      demo: demo,
+                      demo: config.demo,
+                      serverConfigured: _serverConfigured(config.apiBaseUrl),
                       couvertures: _couvertures(etats, index),
                       titres: etats.length,
                       favoris: etats.where((s) => s.isFavorite).length,
@@ -202,6 +203,16 @@ class ProfileScreen extends ConsumerWidget {
     );
   }
 
+  // Le build autonome utilise sync.invalid. Ne pas contacter le serveur
+  // pour ouvrir le profil local, même si une adresse a été configurée.
+  static bool _serverConfigured(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        (uri.scheme == 'https' || uri.scheme == 'http') &&
+        uri.host.isNotEmpty &&
+        !uri.host.endsWith('.invalid');
+  }
+
   /// Les affiches qui composent le bandeau : les plus récemment touchées.
   static List<String> _couvertures(
     List<UserAnimeState> etats,
@@ -273,6 +284,7 @@ class _Identite extends StatelessWidget {
     required this.loading,
     required this.guest,
     required this.demo,
+    required this.serverConfigured,
     required this.couvertures,
     required this.titres,
     required this.favoris,
@@ -283,6 +295,7 @@ class _Identite extends StatelessWidget {
   final bool loading;
   final bool guest;
   final bool demo;
+  final bool serverConfigured;
   final List<String> couvertures;
   final int titres;
   final int favoris;
@@ -301,7 +314,11 @@ class _Identite extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            height: stacked ? 120 : 190,
+            height: guest && stacked
+                ? 88
+                : stacked
+                ? 120
+                : 190,
             child: _Bandeau(urls: couvertures),
           ),
           Padding(
@@ -336,18 +353,24 @@ class _Identite extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        loading ? '…' : pseudo,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.displaySmall,
-                      ),
+                      if (guest)
+                        Text(
+                          'Mode invité',
+                          style: theme.textTheme.headlineSmall,
+                        )
+                      else
+                        Text(
+                          loading ? '…' : pseudo,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.displaySmall,
+                        ),
                       Text(
                         guest
-                            ? 'Votre suivi et vos plugins restent sur cet appareil.'
+                            ? 'Votre suivi et vos plugins sont enregistrés sur cet appareil, sans compte.'
                             : '@$pseudo',
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          color: p.textLow,
+                          color: guest ? p.textMid : p.textLow,
                         ),
                       ),
                       const SizedBox(height: Space.lg),
@@ -366,19 +389,36 @@ class _Identite extends StatelessWidget {
                             valeur: favoris,
                             libelle: favoris == 1 ? 'favori' : 'favoris',
                           ),
+                          if (guest && serverConfigured) ...[
+                            ClayButton(
+                              label: 'Se connecter',
+                              icon: Icons.login_rounded,
+                              variant: ClayVariant.primary,
+                              wrapLabel: true,
+                              onPressed: () => context.push('/auth/login'),
+                            ),
+                            ClayButton(
+                              label: 'Créer un compte',
+                              icon: Icons.person_add_outlined,
+                              wrapLabel: true,
+                              onPressed: () => context.push('/auth/register'),
+                            ),
+                          ],
                           ClayButton(
                             label: 'Mes goûts',
                             icon: Icons.favorite_border_rounded,
+                            variant: guest && !serverConfigured
+                                ? ClayVariant.primary
+                                : ClayVariant.soft,
                             wrapLabel: true,
                             onPressed: () => context.go('/settings/taste'),
                           ),
                           if (guest)
                             ClayButton(
-                              label: 'Synchroniser mes appareils',
-                              icon: Icons.sync_rounded,
-                              variant: ClayVariant.primary,
+                              label: 'Paramètres',
+                              icon: Icons.tune_rounded,
                               wrapLabel: true,
-                              onPressed: () => context.push('/auth/login'),
+                              onPressed: () => context.go('/settings'),
                             )
                           else if (!demo)
                             const _AccountActions(),
@@ -1100,10 +1140,11 @@ class _Barre extends StatelessWidget {
             height: 6,
             child: Stack(
               children: [
-                Positioned.fill(child: ColoredBox(color: p.surfaceSunken)),
+                Positioned.fill(child: ColoredBox(color: p.hairline)),
                 FractionallySizedBox(
                   widthFactor: fraction.clamp(0.04, 1.0),
-                  child: ColoredBox(color: p.accentGlow),
+                  heightFactor: 1,
+                  child: ColoredBox(color: theme.colorScheme.primary),
                 ),
               ],
             ),

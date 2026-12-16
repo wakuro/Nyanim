@@ -557,23 +557,14 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
     );
     return changes.watch().asyncMap((_) async {
       final progress = episodeProgressTable;
-      final rows =
-          await (select(progress).join([
-                  leftOuterJoin(
-                    cachedEpisodes,
-                    cachedEpisodes.id.equalsExp(progress.episodeId),
-                    useColumns: false,
-                  ),
-                ])
-                ..addColumns([cachedEpisodes.durationSeconds])
-                ..where(progress.animeId.isIn(ids)))
-              .get();
+      final rows = await (select(
+        progress,
+      )..where((p) => p.animeId.isIn(ids))).get();
       final completed = <String, int>{};
       final seen = <String, Set<int>>{};
       final firstKnown = <String, int>{};
       final started = <String>{};
-      for (final data in rows) {
-        final row = data.readTable(progress);
+      for (final row in rows) {
         final prefix = '${row.animeId}:s1:e';
         if (!row.episodeId.startsWith(prefix)) continue;
         final n = int.tryParse(row.episodeId.substring(prefix.length));
@@ -584,12 +575,7 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
           ifAbsent: () => n,
         );
         if (row.isDeleted) continue;
-        final duration =
-            row.durationSeconds ??
-            data.read(cachedEpisodes.durationSeconds) ??
-            0;
-        if (row.isCompleted ||
-            (duration > 0 && row.progressSeconds / duration > 0.92)) {
+        if (row.isCompleted) {
           (seen[row.animeId] ??= {}).add(n);
         } else if (row.progressSeconds > 0) {
           started.add(row.episodeId);
@@ -673,7 +659,7 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
   /// La rangée « Continuer à regarder ».
   ///
   /// La première position positive fait passer la carte de « À suivre » à
-  /// la reprise. Au-delà de 92 %, on considère le générique comme atteint.
+  /// la reprise. Le lecteur signale lui-même le générique ou la fin du fichier.
   Stream<List<ContinueWatchingItem>> watchContinueWatching({int? limit = 20}) {
     final query =
         select(episodeProgressTable).join([
@@ -702,11 +688,6 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
         final anime = row.readTable(cachedAnimes);
 
         final duration = progress.durationSeconds ?? episode.durationSeconds;
-        if (duration != null &&
-            duration > 0 &&
-            progress.progressSeconds / duration > 0.92) {
-          continue;
-        }
 
         items.add(
           ContinueWatchingItem(

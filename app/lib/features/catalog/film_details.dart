@@ -1,9 +1,19 @@
 part of 'catalog_screen.dart';
 
-class _FilmDetails extends ConsumerWidget {
-  const _FilmDetails(this.film, this.episode);
-  final Anime film;
-  final Episode? episode;
+List<String> _distinctLabels(Iterable<String?> values) {
+  final seen = <String>{};
+  return [
+    for (final value in values)
+      if (value?.trim() case final text?
+          when text.isNotEmpty && seen.add(text.toLowerCase()))
+        text,
+  ];
+}
+
+class _FilmMeta extends StatelessWidget {
+  const _FilmMeta(this.film, this.card);
+  final Anime? film;
+  final AnimeCard? card;
 
   String _duration(int minutes) {
     if (minutes < 60) return '$minutes min';
@@ -12,99 +22,140 @@ class _FilmDetails extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context).textTheme;
-    final ep = episode;
-    final versions = ep == null
-        ? const <String>[]
-        : ref.watch(filmVersionsProvider((film, ep))).valueOrNull ??
-              const <String>[];
-    final minutes =
-        film.episodeRunTime.firstOrNull ??
-        (film.episodes.firstOrNull?.durationSeconds ?? 0) ~/ 60;
-    final facts = <(IconData, String, String)>[
-      if (minutes > 0) (Icons.schedule_rounded, 'Durée', _duration(minutes)),
-      if (film.createdBy.isNotEmpty)
-        (
-          Icons.movie_creation_outlined,
-          film.id.startsWith('anilist:') ? 'Réalisation' : 'Création',
-          film.createdBy.join(', '),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final year = film?.seasonYear ?? card?.seasonYear;
+    final score = ratingLabel(film?.averageScore ?? card?.averageScore);
+    final status = film?.status ?? card?.status;
+    final minutes = [
+      ...?film?.episodeRunTime,
+      card?.durationMinutes ?? 0,
+      (film?.episodes.firstOrNull?.durationSeconds ?? 0) ~/ 60,
+    ].where((n) => n > 0).firstOrNull;
+    final countries = _distinctLabels(film?.originCountry ?? const []);
+    return Wrap(
+      spacing: Space.md,
+      runSpacing: Space.xs,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          'FILM',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: primary,
+            letterSpacing: 1.8,
+          ),
         ),
-      if (film.studios.isNotEmpty)
-        (Icons.draw_outlined, 'Animation', film.studios.join(', ')),
-      if (film.titleNative case final title? when title.trim().isNotEmpty)
-        (Icons.translate_rounded, 'Titre original', title),
-      if (versions.isNotEmpty)
-        (Icons.subtitles_outlined, 'Versions disponibles', versions.join('\n')),
-    ];
-    if (facts.isEmpty && ep == null) return const SizedBox.shrink();
-    final gutter = _gutter(context);
+        if (year != null && year > 0)
+          Text('$year', style: theme.textTheme.titleSmall),
+        if (minutes != null)
+          Text(_duration(minutes), style: theme.textTheme.titleSmall),
+        if (countries.isNotEmpty)
+          Text(countries.join(' / '), style: theme.textTheme.labelMedium),
+        if (status == 'not_yet_released' || status == 'cancelled')
+          Text(statusLabel(status!), style: theme.textTheme.labelMedium),
+        if (score != null)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.star_rounded, size: 18, color: primary),
+              const SizedBox(width: Space.xxs),
+              Text(
+                score,
+                semanticsLabel: 'Note : $score sur 10',
+                style: theme.textTheme.labelLarge?.copyWith(color: primary),
+              ),
+              if ((film?.voteCount ?? 0) > 0)
+                Flexible(
+                  child: Text(
+                    ' (${film!.voteCount})',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _FilmVersions extends ConsumerWidget {
+  const _FilmVersions(this.film, this.episode);
+  final Anime film;
+  final Episode episode;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final versions = _distinctLabels(
+      ref.watch(filmVersionsProvider((film, episode))).valueOrNull ?? const [],
+    );
+    if (versions.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
     return Padding(
-      padding: EdgeInsets.fromLTRB(gutter, Space.xl, gutter, Space.sm),
+      padding: const EdgeInsets.only(top: Space.sm),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.subtitles_outlined,
+            size: 18,
+            color: theme.colorScheme.primary,
+            semanticLabel: 'Versions disponibles',
+          ),
+          const SizedBox(width: Space.xs),
+          Flexible(
+            child: Wrap(
+              spacing: Space.md,
+              runSpacing: Space.xxs,
+              children: [
+                for (final version in versions)
+                  Text(
+                    version,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: context.palette.textMid,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FilmCredits extends StatelessWidget {
+  const _FilmCredits(this.film);
+  final Anime film;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final creators = _distinctLabels(film.createdBy);
+    final studios = _distinctLabels(film.studios);
+    if (creators.isEmpty && studios.isEmpty) return const SizedBox.shrink();
+    Widget credit(String label, List<String> names) => Wrap(
+      spacing: Space.xs,
+      runSpacing: Space.xxs,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(label, style: text.bodyMedium),
+        Text(names.join(', '), style: text.titleSmall),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('À propos du film', style: theme.headlineSmall),
-          if (facts.isNotEmpty) ...[
-            const SizedBox(height: Space.md),
-            ClaySurface(
-              relief: ClayRelief.flat,
-              padding: const EdgeInsets.all(Space.lg),
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final columns =
-                      (box.maxWidth /
-                              (190 *
-                                  MediaQuery.textScalerOf(context).scale(14) /
-                                  14))
-                          .floor()
-                          .clamp(1, facts.length);
-                  final width =
-                      (box.maxWidth - (columns - 1) * Space.md) / columns;
-                  return Wrap(
-                    spacing: Space.md,
-                    runSpacing: Space.lg,
-                    children: [
-                      for (final (icon, label, value) in facts)
-                        SizedBox(
-                          width: width,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(
-                                    icon,
-                                    size: 18,
-                                    color: context.palette.accentSoft,
-                                  ),
-                                  const SizedBox(width: Space.xs),
-                                  Flexible(
-                                    child: Text(label, style: theme.bodySmall),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: Space.xs),
-                              Text(value, style: theme.titleMedium),
-                            ],
-                          ),
-                        ),
-                    ],
-                  );
-                },
-              ),
+          if (creators.isNotEmpty)
+            credit(
+              film.id.startsWith('anilist:') ? 'Réalisation' : 'Création',
+              creators,
             ),
-          ],
-          if (ep != null) ...[
-            const SizedBox(height: Space.md),
-            ClayButton(
-              label: 'Choisir la version',
-              icon: Icons.tune_rounded,
-              wrapLabel: true,
-              onPressed: () =>
-                  context.go('/player/${ep.id}?animeId=${film.id}&sources=1'),
-            ),
-          ],
+          if (creators.isNotEmpty && studios.isNotEmpty)
+            const SizedBox(height: Space.xxs),
+          if (studios.isNotEmpty) credit('Animation', studios),
         ],
       ),
     );
@@ -131,9 +182,9 @@ class _RelatedTitles extends ConsumerWidget {
         children: [
           Text(
             film ? 'Dans le même univers' : 'Autres saisons',
-            style: theme.titleMedium,
+            style: film ? theme.headlineSmall : theme.titleMedium,
           ),
-          const SizedBox(height: Space.sm),
+          SizedBox(height: film ? Space.md : Space.sm),
           Wrap(
             spacing: Space.md,
             runSpacing: Space.sm,
@@ -152,15 +203,20 @@ class _RelatedTitles extends ConsumerWidget {
                         padding: const EdgeInsets.all(Space.xs),
                         child: Row(
                           children: [
-                            SizedBox(
-                              width: 46,
-                              height: 68,
-                              child: ClipRRect(
-                                borderRadius: Radii.rSm,
-                                child: SmartImage(url: card.coverImageUrl),
+                            if (!film ||
+                                (card.coverImageUrl?.trim().isNotEmpty ??
+                                    false)) ...[
+                              SizedBox(
+                                width: 46,
+                                height: 68,
+                                child: ClipRRect(
+                                  borderRadius: Radii.rSm,
+                                  child: SmartImage(url: card.coverImageUrl),
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: Space.sm),
+                              const SizedBox(width: Space.sm),
+                            ] else
+                              const SizedBox(width: Space.xs),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,

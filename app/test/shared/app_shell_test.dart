@@ -112,6 +112,7 @@ void main() {
               '/simulcast',
               '/browse',
               '/library',
+              '/profile',
               '/catalog/:id',
               '/settings',
             ])
@@ -151,13 +152,13 @@ void main() {
   }
 
   testWidgets(
-    'en visiteur, le menu propose de synchroniser au lieu de se déconnecter',
+    'en invité, un clic sur l’avatar ouvre directement le profil local',
     (tester) async {
       await shell(tester, guest: true);
-      await tester.tap(find.byTooltip('Compte'));
+      await tester.tap(find.byIcon(Icons.person_rounded));
       await tester.pumpAndSettle();
-      expect(find.text('Synchroniser mes appareils'), findsOneWidget);
-      expect(find.text('Se déconnecter'), findsNothing);
+      expect(router.state.uri.path, '/profile');
+      expect(find.byType(MenuItemButton), findsNothing);
     },
   );
 

@@ -698,6 +698,19 @@ class LocalCatalog
     return Result.ok(versions);
   }
 
+  Future<(PersonalApi, String)?> _resolveVersion(
+    String episodeId,
+    String? releaseId,
+  ) async {
+    final route = _routes[(episodeId, releaseId ?? '')];
+    final target = route?.episode ?? episodeId;
+    final api = await _owner(target);
+    if (api == null || (route != null && route.origin != api.plugin.url)) {
+      return null;
+    }
+    return (api, target);
+  }
+
   @override
   Future<Result<EpisodeStream, AppFailure>> prepareStream(
     String episodeId, {
@@ -705,12 +718,9 @@ class LocalCatalog
     int? fileIndex,
     double? position,
   }) async {
-    final route = _routes[(episodeId, releaseId ?? '')];
-    final target = route?.episode ?? episodeId;
-    final api = await _owner(target);
-    if (api == null || (route != null && route.origin != api.plugin.url)) {
-      return const Result.err(_unavailable);
-    }
+    final version = await _resolveVersion(episodeId, releaseId);
+    if (version == null) return const Result.err(_unavailable);
+    final (api, target) = version;
     return await _optional(
           () => api.stream(target, releaseId, fileIndex, position),
         ) ??
@@ -719,13 +729,13 @@ class LocalCatalog
 
   @override
   Future<Result<List<SkipSegment>, AppFailure>> getEpisodeSkips(
-    String episodeId,
-  ) async {
-    final api = await _owner(episodeId);
-    if (api == null) return const Result.ok([]);
-    return api.repository.getEpisodeSkips(
-      episodeId.substring(api.prefix.length),
-    );
+    String episodeId, {
+    String? releaseId,
+  }) async {
+    final version = await _resolveVersion(episodeId, releaseId);
+    if (version == null) return const Result.ok([]);
+    final (api, target) = version;
+    return api.repository.getEpisodeSkips(target.substring(api.prefix.length));
   }
 
   @override

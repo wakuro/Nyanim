@@ -354,7 +354,7 @@ void main() {
     );
     expect((await catalog.viewing())[card.id]!.hide(card), isFalse);
   });
-  test('la reprise et À suivre basculent ensemble au-delà de 92 %', () async {
+  test('la reprise et À suivre basculent ensemble au signal de fin', () async {
     final catalog = desktop();
     await catalog.cache.upsertAnime(anime);
     final now = DateTime.now().toUtc();
@@ -365,29 +365,88 @@ void main() {
       episodeNumbers: {card.id: 2},
       airedAt: {card.id: now},
     );
-    for (final seconds in [92, 93]) {
+    for (final (seconds, finished) in [(93, false), (87, true)]) {
       await db.episodeProgressDao.upsert(
         EpisodeProgressTableCompanion.insert(
           episodeId: episode.id,
           animeId: card.id,
           updatedAt: now,
           progressSeconds: Value(seconds),
+          isCompleted: Value(finished),
           durationSeconds: const Value(100),
         ),
       );
-      expect((await catalog.viewing())[card.id]!.count, seconds == 92 ? 0 : 1);
-      expect(
-        (await catalog.watchContinueWatching().first).isEmpty,
-        seconds > 92,
-      );
+      expect((await catalog.viewing())[card.id]!.count, finished ? 1 : 0);
+      expect((await catalog.watchContinueWatching().first).isEmpty, finished);
       expect(
         (await catalog.cache.watchNextEpisodes(calendar).first).map(
           (e) => e.episodeNumber,
         ),
-        seconds == 92 ? <int>[] : [2],
+        finished ? [2] : <int>[],
       );
     }
   });
+  test(
+    'après lecture, une œuvre proche et inédite avec un premier épisode VOSTFR',
+    () async {
+      final catalog = desktop();
+      final now = DateTime.now().toUtc();
+      final cards = [
+        for (var i = 1; i <= 7; i++)
+          AnimeCard(
+            id: 'anilist:$i',
+            canonicalTitle: 'Titre $i',
+            kind: 'tv',
+            status: 'finished',
+            genres: i == 2
+                ? ['Animation', 'Action']
+                : i == 3
+                ? ['Animation', 'Sport']
+                : ['Animation', 'Action', 'Fantasy'],
+          ),
+      ];
+      await catalog.cache.upsertCards(cards);
+      for (final c in cards) {
+        await db
+            .into(db.vostfrProofs)
+            .insert(
+              VostfrProof(
+                source: 'nyaa',
+                animeId: c.id,
+                episodeId: '${c.id}:s1:e${c == cards[3] ? 2 : 1}',
+                checkedAt: now,
+              ),
+            );
+      }
+      await db.episodeProgressDao.upsert(
+        EpisodeProgressTableCompanion.insert(
+          episodeId: 'anilist:5:s1:e1',
+          animeId: 'anilist:5',
+          updatedAt: now,
+          isCompleted: const Value(true),
+        ),
+      );
+      await catalog.setTaste(lovedIds: [], dislikedIds: ['anilist:6']);
+      expect(
+        (await catalog.similarPremiere(card.id))?.episodeId,
+        'anilist:7:s1:e1',
+      );
+      await db.episodeProgressDao.upsert(
+        EpisodeProgressTableCompanion.insert(
+          episodeId: 'anilist:7:s1:e1',
+          animeId: 'anilist:7',
+          updatedAt: now,
+          progressSeconds: const Value(13),
+        ),
+      );
+      expect(
+        (await catalog.similarPremiere(card.id))?.episodeId,
+        'anilist:2:s1:e1',
+      );
+      await catalog.store.save(SourcePlugin.nyaa().change(enabled: false));
+      expect(await catalog.similarPremiere(card.id), isNull);
+    },
+  );
   for (final move in [true, false]) {
     test(
       'une API ${move ? "déplacée" : "désactivée"} pendant la recherche ne fournit plus de version',
@@ -1331,6 +1390,50 @@ void main() {
     verify(() => metadata.home()).called(1);
     verify(() => nyaa.available(any(), any())).called(1);
   });
+  test('une publication après ouverture réveille À suivre et Derniers épisodes sans rouvrir l’accueil', () async {
+    final catalog = desktop();
+    final now = DateTime.now().toUtc();
+    var number = 1;
+    HomeSection releases() => HomeSection(
+      key: 'latest_episodes',
+      title: 'Sorties',
+      items: const [
+        AnimeCard(
+          id: 'anilist:1',
+          canonicalTitle: 'Exemple',
+          kind: 'tv',
+          status: 'releasing',
+          episodeCount: 12,
+        ),
+      ],
+      episodeNumbers: {card.id: number},
+      airedAt: {card.id: now},
+    );
+    when(metadata.home).thenAnswer((_) async => [releases()]);
+    when(() => nyaa.published(any(), any()))
+        .thenAnswer((_) async => releases());
+    await db.episodeProgressDao.upsert(
+      EpisodeProgressTableCompanion.insert(
+        episodeId: episode.id,
+        animeId: card.id,
+        updatedAt: now,
+        isCompleted: const Value(true),
+      ),
+    );
+    await catalog.refreshHome();
+    expect(await catalog.watchHomeSections().first, isEmpty);
+    expect(await catalog.watchNextEpisodes().first, isEmpty);
+    final next = catalog.watchNextEpisodes().firstWhere(
+      (items) => items.isNotEmpty,
+    );
+    final latest = catalog.watchHomeSections().firstWhere(
+      (items) => items.isNotEmpty,
+    );
+    number = 2;
+    await catalog.refreshHome();
+    expect((await next).single.episodeNumber, 2);
+    expect((await latest).single.episodeNumbers[card.id], 2);
+  });
   test('reprise AniList sur mobile : API choisie par TMDB typé et numéro vérifié, jamais par titre', () async {
     final api = SourcePlugin.api('https://perso.example');
     await app.read(pluginStoreProvider).save(api);
@@ -1389,6 +1492,11 @@ void main() {
               },
             },
             '/api/episodes/$ep/stream' => {'url': '/media/stream'},
+            '/api/episodes/$ep/skips' => {
+              'segments': [
+                {'kind': 'ed', 'start': 85, 'end': 100},
+              ],
+            },
             _ => throw StateError(request.path),
           };
           handler.resolve(
@@ -1429,17 +1537,24 @@ void main() {
       )).valueOrNull?.url,
       'https://perso.example/media/stream',
     );
+    Future<List<String>> endings() async => (await reopened.getEpisodeSkips(
+      episode.id,
+      releaseId: source.id,
+    )).valueOrNull!.map((s) => s.kind).toList();
+    expect(await endings(), ['ed']);
     await app.read(pluginStoreProvider).save(api.change(enabled: false));
+    expect(await endings(), isEmpty);
     expect(await catalog.watchBrowseIndex().first, isEmpty);
     expect(await catalog.cachedSourceCount(card.id, episode.id), isNull);
     expect(
       (await catalog.prepareStream(episode.id, releaseId: source.id)).isErr,
       isTrue,
     );
-    expect(paths, hasLength(4));
+    expect(paths, hasLength(5));
     await app
         .read(pluginStoreProvider)
         .save(api.change(enabled: true, url: 'https://autre.example'));
+    expect(await endings(), isEmpty);
     expect(await catalog.cachedSourceCount(card.id, episode.id), isNull);
     await app.read(pluginStoreProvider).save(api.change(enabled: true));
     expect(await catalog.cachedSourceCount(card.id, episode.id), 1);

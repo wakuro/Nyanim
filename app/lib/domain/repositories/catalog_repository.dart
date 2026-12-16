@@ -91,8 +91,9 @@ abstract interface class CatalogRepository {
   /// du fichier, exacts pour ce montage-là. Cette route sert la majorité des
   /// releases, qui n'en ont aucun.
   Future<Result<List<SkipSegment>, AppFailure>> getEpisodeSkips(
-    String episodeId,
-  );
+    String episodeId, {
+    String? releaseId,
+  });
 
   /// `GET /api/anime/{id}/images` — toutes les illustrations connues.
   ///

@@ -300,8 +300,9 @@ class DemoCatalogRepository implements CatalogRepository {
   // plutôt que d'échouer, pour que le menu contextuel reste explorable.
   @override
   Future<Result<List<SkipSegment>, AppFailure>> getEpisodeSkips(
-    String episodeId,
-  ) async => const Result.ok(<SkipSegment>[]);
+    String episodeId, {
+    String? releaseId,
+  }) async => const Result.ok(<SkipSegment>[]);
 
   @override
   Future<Result<AnimeArtworkSet, AppFailure>> getAnimeArtwork(

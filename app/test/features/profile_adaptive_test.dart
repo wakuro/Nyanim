@@ -47,6 +47,7 @@ final _item = ContinueWatchingItem(
 Future<void> _open(
   WidgetTester t, {
   bool populated = false,
+  ThemeData? theme,
   Stream<List<UserAnimeState>> Function()? library,
   Stream<Map<String, AnimeCard>> Function()? cards,
   Stream<List<ContinueWatchingItem>> Function()? activity,
@@ -77,7 +78,7 @@ Future<void> _open(
         ),
       ],
       child: MaterialApp(
-        theme: AppTheme.light(),
+        theme: theme ?? AppTheme.light(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(2)),
@@ -101,6 +102,37 @@ Future<void> _show(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  for (final theme in [AppTheme.dark(), AppTheme.light()]) {
+    testWidgets(
+      'Vos genres : remplissage visible et contrasté en ${theme.brightness}',
+      (t) async {
+        await _open(t, populated: true, theme: theme);
+        await _show(t, find.text('Aventure'));
+        final bar = find.byType(FractionallySizedBox);
+        final fill = find.descendant(
+          of: bar,
+          matching: find.byType(ColoredBox),
+        );
+        final stack = find
+            .ancestor(of: bar, matching: find.byType(Stack))
+            .first;
+        final track = find
+            .descendant(of: stack, matching: find.byType(ColoredBox))
+            .first;
+        expect(t.getSize(fill).height, greaterThan(0));
+        expect(t.getSize(fill), t.getSize(track));
+        final luminances = [
+          for (final part in [fill, track])
+            t.widget<ColoredBox>(part).color.computeLuminance(),
+        ]..sort();
+        expect(
+          (luminances.last + .05) / (luminances.first + .05),
+          greaterThanOrEqualTo(3),
+        );
+      },
+    );
+  }
+
   testWidgets('320 × 640 à 200 % : du profil vide à la première activité', (
     t,
   ) async {

@@ -88,11 +88,10 @@ class ClayScrubBar extends StatefulWidget {
     this.height = 8,
   });
 
-  /// Le rail complet, et la portion écoulée. Nommés parce qu'une barre de
-  /// progression se vérifie à la mesure : ces deux clés donnent aux tests
-  /// de quoi constater largeur, hauteur et alignement.
+  /// Repères pour mesurer le rail, le remplissage et le centre de la poignée.
   static const railKey = Key('clay-scrub-rail');
   static const elapsedKey = Key('clay-scrub-elapsed');
+  static const thumbKey = Key('clay-scrub-thumb');
 
   final Duration position;
   final Duration duration;
@@ -107,6 +106,8 @@ class ClayScrubBar extends StatefulWidget {
 }
 
 class _ClayScrubBarState extends State<ClayScrubBar> {
+  static const _thumbSize = 14.0;
+
   double? _dragFraction;
   bool _hovered = false;
   double _hoverFraction = 0;
@@ -157,6 +158,8 @@ class _ClayScrubBarState extends State<ClayScrubBar> {
               height: widget.height * 3,
               child: Stack(
                 alignment: Alignment.center,
+                // Aux extrémités, la moitié de la poignée dépasse du rail.
+                clipBehavior: Clip.none,
                 children: [
                   // Repère de survol : où l'on atterrira en cliquant.
                   if (expanded)
@@ -224,13 +227,14 @@ class _ClayScrubBarState extends State<ClayScrubBar> {
                     ),
                   ),
                   Positioned(
-                    left: (constraints.maxWidth - 14) * _fraction,
+                    left: constraints.maxWidth * _fraction - _thumbSize / 2,
                     child: AnimatedScale(
                       duration: Motion.fast,
                       scale: expanded ? 1 : 0,
                       child: Container(
-                        width: 14,
-                        height: 14,
+                        key: ClayScrubBar.thumbKey,
+                        width: _thumbSize,
+                        height: _thumbSize,
                         decoration: BoxDecoration(
                           color: p.accentGlow,
                           shape: BoxShape.circle,

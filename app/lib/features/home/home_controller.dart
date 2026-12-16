@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -32,11 +33,36 @@ final viewingProvider = StreamProvider.autoDispose<Map<String, Viewing>>((ref) {
 /// jamais attendu par un widget : il écrit dans drift, et c'est l'écriture
 /// qui met l'écran à jour.
 final homeRefreshProvider = FutureProvider<void>((ref) async {
-  final timer = Timer(const Duration(minutes: 15), ref.invalidateSelf);
-  ref.onDispose(timer.cancel);
   final result = await ref.watch(homeRepositoryProvider).refreshHome();
   final failure = result.errorOrNull;
   if (failure != null) throw failure;
+});
+
+/// La veille appartient à la session, y compris en lecture ou fenêtre réduite.
+/// Ne pas dépendre des animations : une fenêtre masquée ne reçoit plus de frames.
+final releaseUpdatesProvider = Provider<void>((ref) {
+  ref.listen(homeRefreshProvider, (_, _) {});
+  void refresh() {
+    if (!ref.read(homeRefreshProvider).isLoading) {
+      ref.refresh(homeRefreshProvider.future).ignore();
+    }
+  }
+
+  final timer = Timer.periodic(const Duration(minutes: 5), (_) => refresh());
+  var suspended = false;
+  final lifecycle = AppLifecycleListener(
+    onStateChange: (state) {
+      if (state == AppLifecycleState.paused) suspended = true;
+      if (state == AppLifecycleState.resumed && suspended) {
+        suspended = false;
+        refresh();
+      }
+    },
+  );
+  ref.onDispose(() {
+    timer.cancel();
+    lifecycle.dispose();
+  });
 });
 
 final continueWatchingProvider = StreamProvider<List<ContinueWatchingItem>>((

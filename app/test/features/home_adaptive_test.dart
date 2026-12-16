@@ -141,6 +141,42 @@ GoRouter _homeRouter() => GoRouter(
 );
 void main() {
   testWidgets(
+    'la session surveille les sorties fenêtre masquée, sans requêtes concurrentes',
+    (tester) async {
+      final repo = _Repository();
+      final gate = Completer<void>();
+      var calls = 0;
+      when(repo.refreshHome).thenAnswer((_) async {
+        calls++;
+        if (calls == 2) await gate.future;
+        return const Result.ok([]);
+      });
+      final container = ProviderContainer(
+        overrides: [homeRepositoryProvider.overrideWithValue(repo)],
+      );
+      container.read(releaseUpdatesProvider);
+      await tester.pump();
+      expect(calls, 1);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump(const Duration(minutes: 5));
+      expect(calls, 2);
+      await tester.pump(const Duration(minutes: 5));
+      expect(calls, 2);
+      gate.complete();
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(calls, 3);
+      container.dispose();
+      await tester.pump(const Duration(minutes: 5));
+      expect(calls, 3);
+    },
+  );
+  testWidgets(
     'la grille conserve la position entre fiche, catégorie et accueil',
     (t) async {
       final router = _homeRouter();

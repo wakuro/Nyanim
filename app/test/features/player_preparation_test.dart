@@ -14,6 +14,7 @@ import 'package:anima/domain/repositories/sync_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
 import 'package:anima/features/player/player_controller.dart';
 import 'package:anima/features/player/player_screen.dart';
+import 'package:anima/features/player/skip_segments.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,9 +31,259 @@ class _Session extends Mock implements PlayerSession {}
 
 class _Player extends Mock implements Player {}
 
+class _Streams extends Mock implements PlayerStream {}
+
 class _Engine extends Mock implements LocalTorrentEngine {}
 
 void main() {
+  for (final action in [
+    'retour',
+    'automatique',
+    'annuler',
+    'reculer',
+    'pause',
+    'suggestion retirée',
+    'fin sans chapitre',
+    'retour système',
+  ]) {
+    testWidgets('générique et recommandation : $action', (t) async {
+      const source = EpisodeSource(
+        id: 'version',
+        infoHash: 'abc',
+        magnetUri: '',
+        resolution: '1080p',
+        videoCodec: '',
+        audioCodec: '',
+        languageKind: 'vostfr',
+        sourcePlatform: '',
+        sizeBytes: 1,
+        seeders: 1,
+        leechers: 0,
+      );
+      const recommendation = AnimeCard(
+        id: 'autre',
+        canonicalTitle: 'Autre série',
+        kind: 'tv',
+        status: 'finished',
+      );
+      final session = _Session();
+      final catalog = _Catalog();
+      final player = _Player();
+      final streams = _Streams();
+      final sync = _Sync();
+      final saved = <UserEpisodeProgress>[];
+      final write = Completer<void>();
+      if (action != 'retour') write.complete();
+      registerFallbackValue(
+        UserEpisodeProgress(
+          episodeId: '',
+          animeId: '',
+          updatedAt: DateTime.utc(2026),
+        ),
+      );
+      registerFallbackValue(DateTime.utc(2026));
+      when(() => sync.upsertEpisodeProgress(any())).thenAnswer((call) {
+        saved.add(call.positionalArguments.single as UserEpisodeProgress);
+        return write.future;
+      });
+      when(
+        () => sync.pushWatchSession(
+          clientSessionId: 'session',
+          animeId: 'anime',
+          episodeId: 'episode',
+          startedAt: any(named: 'startedAt'),
+          watchedSeconds: any(named: 'watchedSeconds'),
+          fromPositionSeconds: any(named: 'fromPositionSeconds'),
+          toPositionSeconds: any(named: 'toPositionSeconds'),
+        ),
+      ).thenAnswer((_) async {});
+      final positions = StreamController<Duration>.broadcast();
+      final ends = StreamController<bool>.broadcast();
+      final errors = StreamController<String>.broadcast();
+      final playing = StreamController<bool>.broadcast();
+      addTearDown(playing.close);
+      addTearDown(errors.close);
+      addTearDown(positions.close);
+      addTearDown(ends.close);
+      var state = const PlayerState(
+        playing: true,
+        width: 640,
+        height: 360,
+        duration: Duration(seconds: 100),
+      );
+      void at(int seconds) {
+        state = state.copyWith(position: Duration(seconds: seconds));
+        positions.add(state.position);
+      }
+
+      when(() => player.stream).thenReturn(streams);
+      when(() => player.state).thenAnswer((_) => state);
+      when(() => streams.position).thenAnswer((_) => positions.stream);
+      when(() => streams.completed).thenAnswer((_) => ends.stream);
+      when(() => streams.error).thenAnswer((_) => errors.stream);
+      when(() => streams.playing).thenAnswer((_) => playing.stream);
+      when(() => streams.buffering).thenAnswer((_) => const Stream.empty());
+      when(() => streams.duration).thenAnswer((_) => const Stream.empty());
+      when(() => streams.buffer).thenAnswer((_) => const Stream.empty());
+      when(() => streams.volume).thenAnswer((_) => const Stream.empty());
+      when(player.stop).thenAnswer((_) async {});
+      when(() => player.screenshot()).thenAnswer((_) async => Uint8List(1));
+      when(() => session.player).thenReturn(player);
+      when(() => session.clientSessionId).thenReturn('session');
+      when(() => session.availableAudio).thenReturn(['ja']);
+      when(
+        () => session.open(
+          any(),
+          language: any(named: 'language'),
+          advertised: any(named: 'advertised'),
+        ),
+      ).thenAnswer((_) async => at(1));
+      when(session.chapters).thenAnswer(
+        (_) async => [
+          const Chapter(title: 'OP', start: Duration.zero),
+          const Chapter(title: 'Part A', start: Duration(seconds: 15)),
+          if (action != 'fin sans chapitre')
+            const Chapter(title: 'ED', start: Duration(seconds: 85)),
+        ],
+      );
+      when(() => catalog.getEpisodeSkips('episode', releaseId: 'version'))
+          .thenAnswer((_) async => const Result.ok([]));
+      when(() => catalog.prepareStream('episode', releaseId: 'version'))
+          .thenAnswer(
+            (_) async =>
+                const Result.ok(EpisodeStream(url: 'file', infoHash: 'abc')),
+          );
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const Text('Fiche')),
+          GoRoute(path: '/home', builder: (_, _) => const Text('Accueil')),
+          GoRoute(
+            path: '/reader',
+            builder: (_, _) =>
+                const PlayerScreen(episodeId: 'episode', animeId: 'anime'),
+          ),
+          GoRoute(
+            path: '/player/:id',
+            builder: (_, s) => Text('Lecture de ${s.pathParameters['id']}'),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      var available = true;
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            catalogRepositoryProvider.overrideWithValue(catalog),
+            localTorrentFactoryProvider.overrideWithValue(() => null),
+            syncRepositoryProvider.overrideWithValue(sync),
+            episodeProgressProvider('episode')
+                .overrideWith((_) => Stream.value(null)),
+            animeDetailProvider('anime')
+                .overrideWith((_) => Completer<Anime>().future),
+            playerSessionProvider('episode').overrideWithValue(session),
+            episodeSourcesProvider('episode').overrideWith(
+              (_) => const EpisodeSources(
+                episodeId: 'episode',
+                seasonNumber: 1,
+                episodeNumber: 1,
+                defaultSource: source,
+                totalSources: 1,
+              ),
+            ),
+            similarPremiereProvider('anime').overrideWith(
+              (_) => available
+                  ? (card: recommendation, episodeId: 'autre:s1:e1')
+                  : null,
+            ),
+          ],
+          child: MaterialApp.router(
+            routerConfig: router,
+            theme: AppTheme.dark(),
+          ),
+        ),
+      );
+      router.push('/reader');
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 30));
+      // La résiliation des flux du contrôle de démarrage peut se terminer
+      // dans la zone racine du moteur Dart, hors de l'horloge simulée.
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump();
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump();
+      expect(
+        find.text("Passer l'intro"),
+        findsOneWidget,
+        reason: t
+            .widgetList<Text>(find.byType(Text))
+            .map((s) => s.data)
+            .join(' / '),
+      );
+      expect(saved, isEmpty);
+      if (action == 'suggestion retirée') available = false;
+      at(85);
+      await t.pump();
+      if (action == 'fin sans chapitre') {
+        expect(saved, isEmpty);
+        at(99);
+        ends.add(true);
+      }
+      await t.pump();
+      await t.pump();
+      expect(saved.single.isCompleted, isTrue);
+      final suggested = action == 'suggestion retirée'
+          ? findsNothing
+          : findsOneWidget;
+      expect(find.text('Autre série'), suggested);
+      expect(find.text('Lecture dans 15 s'), suggested);
+      switch (action) {
+        case 'reculer':
+          at(40);
+        case 'pause':
+          state = state.copyWith(playing: false);
+          playing.add(false);
+        case 'suggestion retirée':
+          break;
+        case 'retour':
+          await t.sendKeyEvent(LogicalKeyboardKey.escape);
+          await t.pump();
+          expect(find.text('Accueil'), findsNothing);
+          write.complete();
+        case 'retour système':
+          await t.binding.handlePopRoute();
+        case 'annuler':
+          await t.tap(find.text('Annuler'));
+          at(99);
+          ends.add(true);
+        case 'automatique':
+          await t.pump(const Duration(seconds: 14));
+          expect(find.text('Lecture dans 1 s'), findsOneWidget);
+          await t.pump(const Duration(seconds: 1));
+        default:
+          await t.tap(find.text('Lire maintenant'));
+      }
+      await t.pump();
+      await t.pump(const Duration(seconds: 16));
+      await t.pumpAndSettle();
+      if (action.startsWith('retour')) {
+        expect(find.text('Accueil'), findsOneWidget);
+      } else if ([
+        'annuler',
+        'reculer',
+        'pause',
+        'suggestion retirée',
+      ].contains(action)) {
+        expect(find.byType(PlayerScreen), findsOneWidget);
+        expect(find.text('Autre série'), findsNothing);
+      } else {
+        expect(find.text('Lecture de autre:s1:e1'), findsOneWidget);
+      }
+      expect(saved.every((p) => p.isCompleted), isTrue);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   for (final (choose, remote) in [
     (false, false),
     (true, false),

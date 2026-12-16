@@ -9,6 +9,7 @@ library;
 
 import 'package:anima/core/theme/app_theme.dart';
 import 'package:anima/shared/widgets/clay/clay_progress.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,6 +20,7 @@ Future<void> _pump(
   required Duration position,
   Duration total = const Duration(minutes: 10),
   double buffered = 0.5,
+  ValueChanged<Duration>? onSeek,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -31,7 +33,7 @@ Future<void> _pump(
               position: position,
               duration: total,
               buffered: buffered,
-              onSeek: (_) {},
+              onSeek: onSeek ?? (_) {},
             ),
           ),
         ),
@@ -44,8 +46,48 @@ Future<void> _pump(
 /// Le remplissage écoulé — le dégradé, par opposition au tampon uni.
 Finder get _elapsed => find.byKey(ClayScrubBar.elapsedKey);
 Finder get _rail => find.byKey(ClayScrubBar.railKey);
+Finder get _thumb => find.byKey(ClayScrubBar.thumbKey);
 
 void main() {
+  testWidgets('la poignée reste centrée au bout du trait pendant le survol', (
+    tester,
+  ) async {
+    await _pump(tester, position: const Duration(minutes: 1));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(_rail));
+    await tester.pump();
+    await tester.pump(Motion.fast ~/ 2);
+    expect(tester.getCenter(_thumb), tester.getRect(_elapsed).centerRight);
+    await tester.pumpAndSettle();
+    for (final seconds in [0, 60, 521, 600]) {
+      await _pump(tester, position: Duration(seconds: seconds));
+      expect(tester.getCenter(_thumb), tester.getRect(_elapsed).centerRight);
+    }
+    await mouse.removePointer();
+  });
+
+  testWidgets('le glisser suit le doigt et valide la position au relâchement', (
+    tester,
+  ) async {
+    Duration? seek;
+    await _pump(
+      tester,
+      position: Duration.zero,
+      onSeek: (value) => seek = value,
+    );
+    final rail = tester.getRect(_rail);
+    final drag = await tester.startGesture(rail.center);
+    await drag.moveBy(const Offset(50, 0));
+    final target = rail.centerLeft + const Offset(320, 0);
+    await drag.moveTo(target);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(_elapsed).centerRight, target);
+    expect(tester.getCenter(_thumb), target);
+    await drag.up();
+    expect(seek, const Duration(minutes: 8));
+  });
+
   testWidgets('le rail occupe toute la largeur, quelle que soit la position', (
     tester,
   ) async {

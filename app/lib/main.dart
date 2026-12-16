@@ -120,7 +120,10 @@ class _SessionApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final AccountSession? session = ref.watch(accountSessionProvider);
-    if (!ref.watch(appConfigProvider).demo) ref.watch(sourceRefreshProvider);
+    if (!ref.watch(appConfigProvider).demo) {
+      ref.watch(sourceRefreshProvider);
+      ref.watch(releaseUpdatesProvider);
+    }
     if (session != null && !ref.watch(appConfigProvider).demo) {
       ref.watch(syncSchedulerProvider);
       ref.watch(resumeCacheProvider);

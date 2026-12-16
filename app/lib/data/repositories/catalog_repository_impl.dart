@@ -433,8 +433,9 @@ class CatalogRepositoryImpl implements CatalogRepository {
 
   @override
   Future<Result<List<SkipSegment>, AppFailure>> getEpisodeSkips(
-    String episodeId,
-  ) async {
+    String episodeId, {
+    String? releaseId,
+  }) async {
     try {
       final response = await _dio.get<Map<String, dynamic>>(
         '/api/episodes/$episodeId/skips',

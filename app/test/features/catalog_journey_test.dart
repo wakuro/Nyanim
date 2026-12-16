@@ -11,6 +11,7 @@ import 'package:anima/domain/entities/user_anime_state.dart';
 import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
 import 'package:anima/features/catalog/catalog_screen.dart';
+import 'package:anima/features/catalog/menus/anime_menu.dart';
 import 'package:anima/features/catalog/menus/episode_menu.dart';
 import 'package:anima/features/catalog/widgets/episode_tile.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
@@ -130,6 +131,8 @@ void main() {
     overrides: [
       ...extra,
       catalogRepositoryProvider.overrideWithValue(catalog),
+      storedDetailProvider.overrideWith((_, _) async => null),
+      menuStatesProvider.overrideWith((_) => Stream.value({})),
       cachedCardProvider('a').overrideWith((_) => Stream.value(cache)),
       animeStateProvider('a').overrideWith((_) => Stream.value(null)),
       animeEpisodeProgressProvider('a')
@@ -298,8 +301,11 @@ void main() {
       kind: 'movie',
       status: 'finished',
       titleNative: '旅',
+      titleRomaji: 'Voyage',
+      synopsis: 'Une traversée en solitaire.',
+      seasonYear: 2025,
       episodeRunTime: [107],
-      studios: ['Studio Est'],
+      studios: ['Studio Est', ' ', 'Studio Est'],
       createdBy: ['A. Martin'],
       episodes: [_episode],
     );
@@ -309,18 +315,114 @@ void main() {
     await t.pumpAndSettle();
     for (final text in [
       'Lire le film',
-      'À propos du film',
+      'Choisir la version',
       '1 h 47',
+      'Studio Est',
       'A. Martin',
       '旅',
     ]) {
       expect(find.text(text), findsOneWidget);
     }
+    final play = t.getCenter(find.text('Lire le film'));
+    expect(t.getCenter(find.text('1 h 47')).dy, lessThan(play.dy));
+    expect(
+      t.getCenter(find.text('Choisir la version')).dy,
+      closeTo(play.dy, 1),
+    );
+    expect(find.text('À propos du film'), findsNothing);
     expect(find.byType(EpisodeTile), findsNothing);
     await t.binding.setSurfaceSize(const Size(320, 640));
     await t.pumpWidget(app(const CatalogScreen(animeId: 'a'), scale: 2));
     await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Studio Est'));
+    await t.pumpAndSettle();
+    expect(find.text('Studio Est').hitTestable(), findsOneWidget);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('film corrigé, reprise et choix de version depuis la fiche', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(1240, 900));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    const id = 'anilist:7';
+    const film = Anime(
+      id: id,
+      kind: 'movie',
+      status: 'finished',
+      canonicalTitle: 'Mer',
+      titleFr: 'Mer',
+      titleRomaji: 'Umi',
+      titleNative: ' Umi ',
+      tagline: '  ',
+      synopsis: 'Ancien résumé',
+      episodes: [_episode],
+    );
+    const corrected = AnimeCard(
+      id: id,
+      kind: 'movie',
+      status: 'finished',
+      canonicalTitle: 'Mer',
+      titleFr: 'La mer',
+      synopsis: 'Résumé corrigé',
+    );
+    when(() => catalog.getAnime(id))
+        .thenAnswer((_) async => const Result.ok(film));
+    final router = GoRouter(
+      initialLocation: '/catalog/$id',
+      routes: [
+        GoRoute(
+          path: '/catalog/:id',
+          builder: (_, _) => const Scaffold(body: CatalogScreen(animeId: id)),
+        ),
+        GoRoute(
+          path: '/player/:id',
+          builder: (_, state) => Text(state.uri.toString()),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      app(
+        MaterialApp.router(theme: AppTheme.dark(), routerConfig: router),
+        extra: [
+          cachedCardProvider(id).overrideWith((_) => Stream.value(corrected)),
+          animeStateProvider(id).overrideWith((_) => Stream.value(null)),
+          animeEpisodeProgressProvider(id).overrideWith(
+            (_) => Stream.value({
+              'e1': UserEpisodeProgress(
+                episodeId: 'e1',
+                animeId: id,
+                progressSeconds: 100,
+                isCompleted: false,
+                updatedAt: DateTime.utc(2026),
+              ),
+            }),
+          ),
+          relatedProvider(id).overrideWith((_) async => []),
+          filmVersionsProvider.overrideWith(
+            (_, _) async => ['VF · 1080p', 'VOSTFR · 720p'],
+          ),
+        ],
+      ),
+    );
+    await t.pumpAndSettle();
+    for (final text in [
+      'La mer',
+      'Résumé corrigé',
+      '24 min',
+      'Reprendre le film',
+      'VF · 1080p',
+      'VOSTFR · 720p',
+    ]) {
+      expect(find.text(text), findsOneWidget);
+    }
+    expect(find.textContaining('Umi'), findsOneWidget);
+    expect(find.text('Ancien résumé'), findsNothing);
+    expect(find.textContaining('«'), findsNothing);
+    await t.tap(find.text('Choisir la version'));
+    await t.pumpAndSettle();
+    expect(find.text('/player/e1?animeId=$id&sources=1'), findsOneWidget);
   });
 
   testWidgets(

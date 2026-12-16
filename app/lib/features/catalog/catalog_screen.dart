@@ -304,6 +304,8 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
         SliverToBoxAdapter(
           child: _Header(
             continuous: ranges.isNotEmpty,
+            film: isMovie,
+            prepare: prepare,
             animeId: widget.animeId,
             // Le francais d'abord, comme partout ailleurs ; le titre
             // secondaire garde le romaji, qui reste le nom sous lequel on
@@ -328,10 +330,6 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                 : progress[resume.id]?.progressSeconds,
           ),
         ),
-        if (isMovie && detail != null)
-          SliverToBoxAdapter(
-            child: _FilmDetails(detail, prepare ? resume : null),
-          ),
         if (links.isNotEmpty)
           SliverToBoxAdapter(child: _RelatedTitles(links, film: isMovie)),
         if (failed && allEpisodes.isEmpty)
@@ -734,6 +732,8 @@ class _SeasonSelector extends StatelessWidget {
 class _Header extends ConsumerWidget {
   const _Header({
     required this.continuous,
+    required this.film,
+    required this.prepare,
     required this.animeId,
     required this.title,
     required this.secondaryTitle,
@@ -754,6 +754,8 @@ class _Header extends ConsumerWidget {
   final String? coverUrl;
   final Color tone;
   final bool continuous;
+  final bool film;
+  final bool prepare;
   final Anime? detail;
   final AnimeCard? fallbackCard;
   final UserAnimeState? state;
@@ -769,6 +771,10 @@ class _Header extends ConsumerWidget {
     final compact =
         size.width < 760 ||
         size.width < 600 * MediaQuery.textScalerOf(context).scale(14) / 14;
+    final hasCover = film
+        ? (coverUrl?.trim().isNotEmpty ?? false)
+        : coverUrl != null;
+    final hasBanner = bannerUrl?.trim().isNotEmpty ?? false;
     final poster = _Poster(
       url: coverUrl,
       tone: tone,
@@ -779,17 +785,24 @@ class _Header extends ConsumerWidget {
         : AnimeContextMenu(card: fallbackCard!, child: poster);
     final actions = _Actions(
       continuous: continuous,
-      film: isMovieKind(detail?.kind ?? fallbackCard?.kind ?? ''),
+      film: film,
       animeId: animeId,
       state: state,
       resume: resume,
       resumeProgress: resumeProgress,
     );
+    final titles = _distinctLabels([
+      title,
+      secondaryTitle,
+      if (film) detail?.titleNative ?? fallbackCard?.titleNative,
+    ]);
     final heading = Semantics(
       header: true,
       child: Text(
         title,
-        style: compact
+        style: film && compact
+            ? theme.textTheme.displaySmall
+            : compact
             ? theme.textTheme.headlineMedium
             : theme.textTheme.displayMedium,
       ),
@@ -800,11 +813,21 @@ class _Header extends ConsumerWidget {
           ? fallbackCard!.logoImageUrl
           : detail?.logoImageUrl ?? fallbackCard?.logoImageUrl,
     );
-    final genres = detail?.genres ?? fallbackCard?.genres ?? const <String>[];
+    final rawGenres =
+        detail?.genres ?? fallbackCard?.genres ?? const <String>[];
+    final genres = film ? _distinctLabels(rawGenres) : rawGenres;
+    final synopsis = publicWork(animeId)
+        ? fallbackCard?.synopsis ?? detail?.synopsis
+        : detail?.synopsis ?? fallbackCard?.synopsis;
+    final tagline = detail?.tagline?.trim();
     final information = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (film) ...[
+          _FilmMeta(detail, fallbackCard),
+          const SizedBox(height: Space.sm),
+        ],
         if (logo != null && logo.isNotEmpty)
           ConstrainedBox(
             constraints: BoxConstraints(
@@ -826,29 +849,35 @@ class _Header extends ConsumerWidget {
           )
         else
           heading,
-        if (secondaryTitle != null && secondaryTitle != title)
+        if (film && titles.length > 1) ...[
+          const SizedBox(height: Space.xs),
+          Text(titles.skip(1).join('  ·  '), style: theme.textTheme.bodyLarge),
+        ] else if (!film && secondaryTitle != null && secondaryTitle != title)
           Text(
             secondaryTitle!,
             style: theme.textTheme.bodyMedium?.copyWith(color: p.textMid),
           ),
-        const SizedBox(height: Space.sm),
-        _MetaRow(detail: detail, card: fallbackCard),
+        if (!film) ...[
+          const SizedBox(height: Space.sm),
+          _MetaRow(detail: detail, card: fallbackCard),
+        ],
         const SizedBox(height: Space.lg),
         actions,
-        if (detail?.tagline?.isNotEmpty ?? false) ...[
-          const SizedBox(height: Space.md),
+        if (film && prepare && resume != null && detail != null)
+          _FilmVersions(detail!, resume!),
+        if (tagline != null &&
+            tagline.isNotEmpty &&
+            (!film || tagline != synopsis?.trim())) ...[
+          SizedBox(height: film ? Space.lg : Space.md),
           Text(
-            '« ${detail!.tagline} »',
+            '« $tagline »',
             style: theme.textTheme.titleMedium?.copyWith(
-              color: p.textMid,
+              color: film ? theme.colorScheme.primary : p.textMid,
               fontStyle: FontStyle.italic,
             ),
           ),
         ],
-        if ((publicWork(animeId)
-                ? fallbackCard?.synopsis ?? detail?.synopsis
-                : detail?.synopsis ?? fallbackCard?.synopsis)
-            case final String synopsis when synopsis.isNotEmpty) ...[
+        if (synopsis != null && synopsis.trim().isNotEmpty) ...[
           const SizedBox(height: Space.md),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
@@ -874,6 +903,7 @@ class _Header extends ConsumerWidget {
             ],
           ),
         ],
+        if (film && detail != null) _FilmCredits(detail!),
       ],
     );
 
@@ -883,80 +913,95 @@ class _Header extends ConsumerWidget {
       children: [
         // La pile prend la hauteur du texte. Un décor de hauteur fixe serait
         // coupé au milieu du fondu sur les fiches courtes, sous les genres.
-        Positioned.fill(
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: SizedBox(
-              height: compact ? 350 : 600,
-              width: double.infinity,
-              child: SpatialStage(
-                enabled: !compact,
-                // Le bandeau glisse au pointeur : sans découpe il se peint hors de
-                // son cadre, par-dessus le fond de l'application. Une pile ne
-                // rattrape pas ce débordement — elle ne surveille que ses enfants
-                // positionnés, pas ceux qu'une transformation déplace à la peinture.
-                child: ClipRect(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      // Garder le bord de l'image sous la partie déjà opaque du
-                      // voile, y compris entre deux pixels physiques au défilement.
-                      Positioned.fill(
-                        bottom: 2,
-                        child: ClipRect(
-                          child: ParallaxLayer(
-                            depth: Depth.background,
-                            invert: true,
-                            // Une couche qui bouge a besoin de marge : à l'échelle
-                            // exacte, le moindre décalage découvrirait le vide sur le
-                            // bord opposé.
-                            child: Transform.scale(
-                              scale: 1.06,
-                              child: SmartImage(
-                                url: bannerUrl ?? coverUrl,
-                                backdrop: bannerUrl != null,
-                                tone: tone,
-                                alignment: Alignment.topCenter,
+        if (!film || hasCover || hasBanner)
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                height: compact ? 350 : 600,
+                width: double.infinity,
+                child: SpatialStage(
+                  enabled: !compact,
+                  // Le bandeau glisse au pointeur : sans découpe il se peint hors de
+                  // son cadre, par-dessus le fond de l'application. Une pile ne
+                  // rattrape pas ce débordement — elle ne surveille que ses enfants
+                  // positionnés, pas ceux qu'une transformation déplace à la peinture.
+                  child: ClipRect(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        // Garder le bord de l'image sous la partie déjà opaque du
+                        // voile, y compris entre deux pixels physiques au défilement.
+                        Positioned.fill(
+                          bottom: 2,
+                          child: ClipRect(
+                            child: ParallaxLayer(
+                              depth: Depth.background,
+                              invert: true,
+                              // Une couche qui bouge a besoin de marge : à l'échelle
+                              // exacte, le moindre décalage découvrirait le vide sur le
+                              // bord opposé.
+                              child: Transform.scale(
+                                scale: 1.06,
+                                child: SmartImage(
+                                  url: hasBanner ? bannerUrl : coverUrl,
+                                  backdrop: hasBanner,
+                                  tone: tone,
+                                  alignment: Alignment.topCenter,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      // Le voile atteint le fond opaque avant le bas du bandeau, et
-                      // s'y tient. En montant jusqu'à la dernière ligne, il laissait
-                      // l'image transparaître à 1 ou 2 % sur les derniers cent
-                      // cinquante pixels : assez peu pour passer pour un défaut de
-                      // rendu, assez pour qu'un bandeau clair fasse un halo là où la
-                      // page commence.
-                      IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                p.canvas.withValues(alpha: 0.80),
-                                p.canvas.withValues(
-                                  alpha: compact ? 0.62 : 0.52,
-                                ),
-                                p.canvas.withValues(alpha: 0.92),
-                                p.canvas,
-                                p.canvas,
-                              ],
-                              stops: (bannerUrl?.trim().isNotEmpty ?? false)
-                                  ? const [0.0, 0.46, 0.82, 0.95, 1.0]
-                                  : const [0.0, 0.28, 0.70, 0.86, 1.0],
+                        // Le voile atteint le fond opaque avant le bas du bandeau, et
+                        // s'y tient. En montant jusqu'à la dernière ligne, il laissait
+                        // l'image transparaître à 1 ou 2 % sur les derniers cent
+                        // cinquante pixels : assez peu pour passer pour un défaut de
+                        // rendu, assez pour qu'un bandeau clair fasse un halo là où la
+                        // page commence.
+                        IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  p.canvas.withValues(
+                                    alpha: film && hasBanner ? 0.20 : 0.80,
+                                  ),
+                                  p.canvas.withValues(
+                                    alpha: film
+                                        ? (compact ? 0.48 : 0.72)
+                                        : compact
+                                        ? 0.62
+                                        : 0.52,
+                                  ),
+                                  p.canvas.withValues(alpha: 0.92),
+                                  p.canvas,
+                                  p.canvas,
+                                ],
+                                stops: film && hasBanner
+                                    ? [
+                                        0,
+                                        compact && hasCover ? 0.48 : 0.24,
+                                        0.72,
+                                        0.95,
+                                        1,
+                                      ]
+                                    : hasBanner
+                                    ? const [0.0, 0.46, 0.82, 0.95, 1.0]
+                                    : const [0.0, 0.28, 0.70, 0.86, 1.0],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
         Padding(
           padding: EdgeInsets.fromLTRB(
             gutter,
@@ -970,7 +1015,7 @@ class _Header extends ConsumerWidget {
               if (compact) ...[
                 Stack(
                   children: [
-                    if (coverUrl != null) Center(child: art),
+                    if (hasCover) Center(child: art),
                     const _Back(),
                   ],
                 ),
@@ -982,11 +1027,19 @@ class _Header extends ConsumerWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (coverUrl != null) ...[
+                    if (hasCover) ...[
                       art,
-                      const SizedBox(width: Space.xl),
+                      SizedBox(width: film ? Space.xxl : Space.xl),
                     ],
-                    Expanded(child: information),
+                    if (film)
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 760),
+                          child: information,
+                        ),
+                      )
+                    else
+                      Expanded(child: information),
                   ],
                 ),
               ],
@@ -1079,10 +1132,9 @@ class _MetaRow extends StatelessWidget {
           emphasized: status == 'releasing',
         ),
         if (year != null) ClayBadge(label: '$year'),
-        if (!isMovieKind(kind) && detail != null && detail!.episodes.isNotEmpty)
+        if (detail != null && detail!.episodes.isNotEmpty)
           ClayBadge(label: '${detail!.episodes.length} ÉPISODES'),
-        if (!isMovieKind(kind) &&
-            detail?.numberOfEpisodes != null &&
+        if (detail?.numberOfEpisodes != null &&
             detail!.numberOfEpisodes != detail!.episodes.length)
           ClayBadge(label: '${detail!.numberOfEpisodes} ATTENDUS TMDB'),
         if (detail?.voteCount != null)
@@ -1093,7 +1145,7 @@ class _MetaRow extends StatelessWidget {
           ClayBadge(label: detail!.originCountry.join('/')),
         if (detail?.networks.isNotEmpty ?? false)
           ClayBadge(label: detail!.networks.first),
-        if (!isMovieKind(kind) && studios.isNotEmpty)
+        if (studios.isNotEmpty)
           Text(studios.take(2).join(', '), style: theme.textTheme.bodySmall),
       ],
     );
@@ -1179,6 +1231,12 @@ class _Actions extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final started = (resumeProgress ?? 0) > 0;
+    final stackPlayback =
+        film &&
+        MediaQuery.sizeOf(context).width <
+            (started ? 436 : 388) *
+                MediaQuery.textScalerOf(context).scale(14) /
+                14;
 
     final label = film
         ? (started ? 'Reprendre le film' : 'Lire le film')
@@ -1197,6 +1255,7 @@ class _Actions extends StatelessWidget {
       children: [
         ClayButton(
           label: label,
+          expand: stackPlayback,
           wrapLabel: true,
           icon: Icons.play_arrow_rounded,
           variant: ClayVariant.primary,
@@ -1204,6 +1263,15 @@ class _Actions extends StatelessWidget {
               ? null
               : () => context.go('/player/${resume!.id}?animeId=$animeId'),
         ),
+        if (film && resume != null)
+          ClayButton(
+            label: 'Choisir la version',
+            expand: stackPlayback,
+            icon: Icons.tune_rounded,
+            wrapLabel: true,
+            onPressed: () =>
+                context.go('/player/${resume!.id}?animeId=$animeId&sources=1'),
+          ),
         LibraryAction(animeId: animeId, state: state),
         if ((state?.totalWatchTimeSeconds ?? 0) > 0)
           Padding(

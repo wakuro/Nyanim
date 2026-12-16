@@ -607,6 +607,13 @@ class _AvatarMenu extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (ref.watch(localOnlyProvider)) {
+      return ClayIconButton(
+        icon: Icons.person_rounded,
+        tooltip: 'Profil local',
+        onPressed: () => context.go('/profile'),
+      );
+    }
     final p = context.palette;
 
     return MenuAnchor(
@@ -631,27 +638,19 @@ class _AvatarMenu extends ConsumerWidget {
           () => GoRouter.of(context).go('/settings'),
         ),
         Divider(color: p.hairline, height: Space.md),
-        if (ref.watch(localOnlyProvider))
-          _menuItem(
-            context,
-            Icons.sync_rounded,
-            'Synchroniser mes appareils',
-            () => GoRouter.of(context).push('/auth/login'),
-          )
-        else
-          _menuItem(context, Icons.logout_rounded, 'Se déconnecter', () async {
-            final status = ref.read(syncStatusProvider).asData?.value;
-            if (status?.pending != 0) {
-              final confirmed = await confirmPendingLogout(context, status);
-              if (!context.mounted || !confirmed) return;
-            }
-            final result = await ref.read(authRepositoryProvider).logout();
-            final failure = result.errorOrNull;
-            if (context.mounted && failure != null) {
-              ScaffoldMessenger.maybeOf(context)
-                  ?.showSnackBar(SnackBar(content: Text(failure.message)));
-            }
-          }, danger: true),
+        _menuItem(context, Icons.logout_rounded, 'Se déconnecter', () async {
+          final status = ref.read(syncStatusProvider).asData?.value;
+          if (status?.pending != 0) {
+            final confirmed = await confirmPendingLogout(context, status);
+            if (!context.mounted || !confirmed) return;
+          }
+          final result = await ref.read(authRepositoryProvider).logout();
+          final failure = result.errorOrNull;
+          if (context.mounted && failure != null) {
+            ScaffoldMessenger.maybeOf(context)
+                ?.showSnackBar(SnackBar(content: Text(failure.message)));
+          }
+        }, danger: true),
       ],
       builder: (context, controller, _) => ClayIconButton(
         icon: Icons.person_rounded,

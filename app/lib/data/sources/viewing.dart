@@ -71,9 +71,17 @@ List<HomeSection> _personalize(
 ) {
   final result = <HomeSection>[];
   for (final section in sections) {
-    final items = section.items
-        .where((c) => progress[c.id]?.hide(c) != true)
-        .toList();
+    final items = section.items.where((c) {
+      final history = progress[c.id];
+      if (history == null) return true;
+      // Une nouvelle preuve peut précéder le remplacement des sections.
+      // Ne pas faire ressurgir le numéro déjà vu entre ces deux écritures.
+      if (section.key == 'latest_episodes' &&
+          history._numbers.contains(section.episodeNumbers[c.id])) {
+        return false;
+      }
+      return !history.hide(c);
+    }).toList();
     if (items.isEmpty) continue;
     result.add(
       HomeSection(
@@ -138,7 +146,7 @@ extension ViewingHistory on LocalCatalog {
       final seconds = row.read<int>('progress_seconds');
       final length = row.read<int>('length');
       final fraction = length > 0 ? (seconds / length).clamp(0.0, 1.0) : null;
-      if (row.read<bool>('is_completed') || (fraction ?? 0) > .92) {
+      if (row.read<bool>('is_completed')) {
         v._seen.add(ep);
         final n = _number(id, ep);
         if (n != null) v._numbers.add(n);

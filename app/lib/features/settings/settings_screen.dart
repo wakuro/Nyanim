@@ -232,7 +232,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       icon: Icons.account_circle_outlined,
                       title: 'Mon profil',
                       detail: guest
-                          ? 'Historique local, statistiques et connexion facultative'
+                          ? 'Historique et statistiques sur cet appareil en mode invité'
                           : 'Historique et statistiques de visionnage',
                       onTap: () => context.go('/profile'),
                     ),

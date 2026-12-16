@@ -31,7 +31,82 @@ Stream<T> _withExpiry<T>(Stream<T> input) => Stream.multi((out) {
   };
 });
 
+typedef Premiere = ({AnimeCard card, String episodeId});
+
 extension CatalogAvailability on LocalCatalog {
+  /// Ne jamais déduire la disponibilité du premier épisode d'une sortie
+  /// récente ou d'une intégrale sans bornes. Aucun flux vidéo n'est ouvert.
+  Future<Premiere?> similarPremiere(
+    String id, {
+    Future<int?> Function(AnimeCard)? prepare,
+  }) async {
+    final cards = await cache.watchCardIndex().first;
+    final current = cards[id];
+    if (current == null) return null;
+    Set<String> genres(AnimeCard card) => card.genres
+        .map((g) => g.trim().toLowerCase())
+        .where((g) => g.isNotEmpty && !_animationGenre(g))
+        .toSet();
+    final reference = genres(current);
+    if (reference.isEmpty) return null;
+    final prefs = await SharedPreferences.getInstance();
+    final taste = (prefs.getStringList('local.taste.$profileKey') ?? [])
+        .toSet();
+    final history = await viewing();
+    final proofs = await _proofs();
+    final available = {for (final p in proofs) p.animeId};
+    final candidates = <({AnimeCard card, double score})>[];
+    for (final other in cards.values) {
+      final key = other.id;
+      final progress = history[key];
+      if (key == id ||
+          other.status == 'not_yet_released' ||
+          !key.startsWith('anilist:') ||
+          !available.contains(key) ||
+          other.displayTitle == current.displayTitle ||
+          taste.contains('-$key') ||
+          progress != null &&
+              (progress._started ||
+                  progress.count > 0 ||
+                  progress.hide(other))) {
+        continue;
+      }
+      final tags = genres(other);
+      final common = reference.intersection(tags).length;
+      if (common == 0) continue;
+      final score =
+          common / reference.union(tags).length +
+          (taste.contains('+$key') ? .1 : 0) +
+          (other.isMovie == current.isMovie ? .05 : 0);
+      candidates.add((card: other, score: score));
+    }
+    candidates.sort((a, b) => b.score.compareTo(a.score));
+    Premiere? confirmed(List<VostfrProof> rows) {
+      final exact = {
+        for (final p in rows)
+          if (localPlayback || p.source != 'nyaa') p.episodeId,
+      };
+      for (final c in candidates) {
+        final episodeId = _episodeKey(c.card.id, 1);
+        if (exact.contains(episodeId)) {
+          return (card: c.card, episodeId: episodeId);
+        }
+      }
+      return null;
+    }
+
+    final ready = confirmed(proofs);
+    if (ready != null || prepare == null) return ready;
+    for (final c in candidates.take(3)) {
+      if (store.db.isClosing) return null;
+      await _optional(() => prepare(c.card));
+      if (store.db.isClosing) return null;
+      final choice = confirmed(await _proofs());
+      if (choice != null) return choice;
+    }
+    return null;
+  }
+
   Future<List<AnimeCard>> related(String id) async {
     if (store.db.isClosing) return [];
     final links = metadata.related(id);
