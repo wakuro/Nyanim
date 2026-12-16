@@ -257,3 +257,69 @@ class _RelatedTitles extends ConsumerWidget {
     );
   }
 }
+
+class _SimilarFilms extends ConsumerWidget {
+  const _SimilarFilms(this.film, this.related);
+  final Anime film;
+  final List<AnimeCard> related;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final index = ref.watch(browseIndexProvider).asData?.value;
+    final taste = ref.watch(heroTasteProvider);
+    if (index == null || index.isEmpty || taste == null) {
+      return const SizedBox.shrink();
+    }
+    // Un rejet reste valable si seule une autre édition a une source active.
+    final exclusions = [...related];
+    for (final id in taste.disliked.where((id) => !index.containsKey(id))) {
+      final cached = ref.watch(cachedCardProvider(id));
+      if (cached.isLoading) return const SizedBox.shrink();
+      if (cached.valueOrNull case final card?) exclusions.add(card);
+    }
+    final cards = rankSimilarFilms(film, index.values, exclusions, taste);
+    if (cards.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.xl),
+      child: HomeRail(
+        title: 'Films similaires',
+        itemCount: cards.length,
+        itemWidth: RankedPoster.posterWidth,
+        itemHeight:
+            RankedPoster.posterHeight +
+            MediaQuery.textScalerOf(context).scale(72),
+        itemBuilder: (_, i) => _SimilarPoster(cards[i]),
+      ),
+    );
+  }
+}
+
+class _SimilarPoster extends ConsumerWidget {
+  const _SimilarPoster(this.card);
+  final AnimeCard card;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = card.id;
+    if (publicWork(id)) ref.watch(cardArtworkProvider(id));
+    ref.watch(
+      warmHomeProvider((id: id, episode: null, number: 1, priority: 7))
+          .select((_) => null),
+    );
+    return AnimeContextMenu(
+      card: card,
+      child: PosterCard(
+        key: ValueKey(id),
+        card: card,
+        subtitle: [
+          if (card.seasonYear != null &&
+              MediaQuery.textScalerOf(context).scale(12) <= 18)
+            '${card.seasonYear}',
+          'VOSTFR',
+        ].join(' · '),
+        onTap: () => context.push('/catalog/$id', extra: card),
+      ),
+    );
+  }
+}

@@ -18,9 +18,14 @@ import '../../shared/widgets/media/poster_card.dart';
 import '../../shared/widgets/media/smart_image.dart';
 import '../../shared/widgets/media/artwork_scope.dart';
 import '../../shared/widgets/spatial/spatial_stage.dart';
+import '../home/home_controller.dart' show heroTasteProvider;
+import '../home/widgets/home_rail.dart';
+import '../home/widgets/ranked_poster.dart';
+import '../search/browse_index.dart';
 import 'catalog_controller.dart';
 import 'menus/anime_menu.dart';
 import 'menus/episode_menu.dart';
+import 'similar_films.dart';
 import 'widgets/episode_tile.dart';
 import 'widgets/library_action.dart';
 
@@ -535,6 +540,8 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
             ),
         ],
         if (failed && allEpisodes.isNotEmpty) SliverToBoxAdapter(child: retry),
+        if (isMovie && detail != null && !widget.autoplay)
+          SliverToBoxAdapter(child: _SimilarFilms(detail, links)),
         const SliverToBoxAdapter(child: SizedBox(height: Space.xxxl)),
       ],
     );

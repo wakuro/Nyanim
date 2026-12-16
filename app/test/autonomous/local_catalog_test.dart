@@ -12,6 +12,7 @@ import 'package:anima/domain/entities/episode.dart';
 import 'package:anima/domain/entities/user.dart';
 import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
+import 'package:anima/features/catalog/similar_films.dart';
 import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/player/player_controller.dart';
 import 'package:anima/main.dart';
@@ -447,6 +448,186 @@ void main() {
       expect(await catalog.similarPremiere(card.id), isNull);
     },
   );
+  group('films similaires', () {
+    const film = Anime(
+      id: 'anilist:1',
+      tmdbId: 101,
+      canonicalTitle: 'Film ouvert',
+      titleRomaji: 'Sora',
+      seasonYear: 2017,
+      kind: 'movie',
+      status: 'finished',
+      genres: ['Animation', 'Action', 'Fantasy'],
+      episodes: [],
+    );
+    AnimeCard movie(
+      int n, {
+      int? tmdb,
+      String kind = 'movie',
+      List<String> genres = const ['Action', 'Fantasy'],
+      double score = 10,
+    }) => AnimeCard(
+      id: 'anilist:$n',
+      tmdbId: tmdb,
+      canonicalTitle: 'Titre $n',
+      kind: kind,
+      status: 'finished',
+      genres: genres,
+      averageScore: score,
+    );
+
+    test('classe et limite les films avec une preuve VOSTFR active', () async {
+      final catalog = desktop();
+      final preferred = movie(2, score: 6, genres: [' ACTION ', 'fantasy']);
+      final partial = movie(3, genres: ['Animation', 'Action']);
+      final related = movie(4);
+      final disliked = movie(5, tmdb: 105);
+      final confirmed = [
+        movie(1),
+        related,
+        movie(20, tmdb: 105),
+        disliked,
+        movie(6, kind: 'tv'),
+        partial,
+        movie(7, score: 8),
+        movie(8, score: 9),
+        preferred,
+        for (var n = 10; n < 20; n++)
+          movie(n, genres: ['Fantasy'], score: (20 - n).toDouble()),
+      ];
+      await catalog.cache.upsertCards([...confirmed, movie(9)]);
+      final now = DateTime.now().toUtc();
+      await db.batch(
+        (b) => b.insertAll(db.vostfrProofs, [
+          for (final c in confirmed)
+            VostfrProof(
+              source: 'nyaa',
+              animeId: c.id,
+              episodeId: '${c.id}:s1:e1',
+              checkedAt: now,
+            ),
+        ]),
+      );
+      final taste = (
+        loved: {preferred.id, partial.id},
+        disliked: {disliked.id},
+      );
+      final selections = StreamIterator(
+        catalog.watchBrowseIndex().map(
+          (index) => rankSimilarFilms(film, index.values, [related], taste),
+        ),
+      );
+      addTearDown(selections.cancel);
+      expect(await selections.moveNext(), isTrue);
+      final result = selections.current;
+      expect(result.first.id, preferred.id);
+      expect(result, hasLength(12));
+      expect(result.map((c) => c.id), [
+        preferred.id,
+        'anilist:8',
+        'anilist:7',
+        partial.id,
+        for (var n = 10; n < 18; n++) 'anilist:$n',
+      ]);
+      await catalog.store.save(SourcePlugin.nyaa().change(enabled: false));
+      expect(await selections.moveNext(), isTrue);
+      expect(selections.current, isEmpty);
+    });
+
+    test('écarte Animation seule et les doublons TMDB entre films', () {
+      final related = movie(2, tmdb: 102);
+      final series = movie(3, kind: 'tv', tmdb: 103);
+      final first = movie(9, tmdb: 103);
+      final second = movie(8);
+      final result = rankSimilarFilms(
+        film,
+        [
+          movie(4, tmdb: 101),
+          movie(5, tmdb: 102),
+          movie(6, genres: ['Animation', 'Sport']),
+          movie(10, genres: ['Fantastique']),
+          movie(7, tmdb: 103, score: 5),
+          first,
+          second,
+          second,
+        ],
+        [related, series],
+        (loved: {}, disliked: {}),
+      );
+      expect(result.map((c) => c.id), [first.id, second.id, 'anilist:10']);
+    });
+
+    test(
+      'reconnaît le même film sans identifiant partagé et garde le remake',
+      () {
+        AnimeCard version(
+          int id,
+          String title,
+          int year, {
+          String status = 'finished',
+        }) => AnimeCard(
+          id: 'anilist:$id',
+          canonicalTitle: title,
+          seasonYear: year,
+          kind: 'movie',
+          status: status,
+          genres: ['Action'],
+        );
+        final result = rankSimilarFilms(
+          film,
+          [
+            version(2, 'Sora', 2017),
+            version(3, 'Sora', 2025),
+            version(4, 'Umi', 2019),
+            version(5, ' UMI ', 2019),
+            version(6, 'Suite', 2028, status: 'not_yet_released'),
+            version(7, 'Film ouvert', 2017),
+          ],
+          [],
+          (loved: {}, disliked: {}),
+        );
+        expect(result.map((c) => c.id), ['anilist:3', 'anilist:4']);
+      },
+    );
+    test('applique les goûts aux différentes fiches du même film', () {
+      const alias = AnimeCard(
+        id: 'api:7',
+        canonicalTitle: 'Autre',
+        tmdbId: 7,
+        seasonYear: 2018,
+        kind: 'movie',
+        status: 'finished',
+        genres: ['Action'],
+      );
+      final cards = [
+        movie(4),
+        const AnimeCard(
+          id: 'anilist:8',
+          canonicalTitle: 'Autre',
+          seasonYear: 2018,
+          kind: 'movie',
+          status: 'finished',
+          genres: ['Action', 'Fantasy'],
+        ),
+        alias,
+        movie(7, tmdb: 7, genres: ['Action']),
+      ];
+      expect(
+        rankSimilarFilms(film, cards, [], (
+          loved: {},
+          disliked: {'anilist:7'},
+        )).map((c) => c.id),
+        ['anilist:4'],
+      );
+      expect(
+        rankSimilarFilms(film, cards, [], (
+          loved: {'anilist:7'},
+          disliked: {},
+        )).map((c) => c.id),
+        ['anilist:8', 'anilist:4'],
+      );
+    });
+  });
   for (final move in [true, false]) {
     test(
       'une API ${move ? "déplacée" : "désactivée"} pendant la recherche ne fournit plus de version',

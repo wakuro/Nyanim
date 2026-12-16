@@ -19,6 +19,8 @@ Pour découvrir les sorties de la semaine, **Derniers épisodes sortis** regroup
 
 Nyanim vérifie les sorties toutes les cinq minutes, même en cours de lecture ou quand la fenêtre est réduite. Si le système suspend l’application, la vérification reprend au réveil.
 
+En bas d’une fiche de film, fais défiler **Films similaires** pour découvrir jusqu’à 12 films disponibles en VOSTFR, choisis selon leurs genres et tes goûts. Clique sur une affiche pour ouvrir la fiche et appuie sur **Échap** pour revenir au film précédent.
+
 ## Reprendre un épisode
 
 La fiche indique où tu t’es arrêté et les versions disponibles pour chaque épisode. Nyanim commence à chercher les sources dès l’ouverture de la fiche. Tu peux choisir la VF par défaut ou changer de version en cours de lecture sans perdre ta place.

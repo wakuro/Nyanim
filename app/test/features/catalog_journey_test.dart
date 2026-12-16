@@ -14,6 +14,10 @@ import 'package:anima/features/catalog/catalog_screen.dart';
 import 'package:anima/features/catalog/menus/anime_menu.dart';
 import 'package:anima/features/catalog/menus/episode_menu.dart';
 import 'package:anima/features/catalog/widgets/episode_tile.dart';
+import 'package:anima/features/home/home_controller.dart';
+import 'package:anima/features/home/widgets/home_rail.dart';
+import 'package:anima/features/search/browse_index.dart';
+import 'package:anima/shared/widgets/media/poster_card.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
 import 'package:anima/shared/widgets/spatial/spatial_stage.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -126,11 +130,14 @@ void main() {
     double scale = 1,
     bool animate = false,
     List<Override> extra = const [],
+    Stream<Map<String, AnimeCard>>? index,
     Stream<Map<String, UserEpisodeProgress>>? progress,
   }) => ProviderScope(
     overrides: [
       ...extra,
       catalogRepositoryProvider.overrideWithValue(catalog),
+      browseIndexProvider.overrideWith((_) => index ?? Stream.value({})),
+      heroTasteProvider.overrideWith((_) => HeroTasteController(null, catalog)),
       storedDetailProvider.overrideWith((_, _) async => null),
       menuStatesProvider.overrideWith((_) => Stream.value({})),
       cachedCardProvider('a').overrideWith((_) => Stream.value(cache)),
@@ -214,6 +221,31 @@ void main() {
     },
   );
 
+  Widget catalogRouter(String id) {
+    final router = GoRouter(
+      initialLocation: '/catalog/$id',
+      routes: [
+        GoRoute(
+          path: '/catalog/:id',
+          builder: (_, state) => Scaffold(
+            body: CatalogScreen(
+              animeId: state.pathParameters['id']!,
+              initialCard: state.extra as AnimeCard?,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    return MaterialApp.router(theme: AppTheme.dark(), routerConfig: router);
+  }
+
+  List<Override> emptyState(String id) => [
+    cachedCardProvider(id).overrideWith((_) => Stream.value(null)),
+    animeStateProvider(id).overrideWith((_) => Stream.value(null)),
+    animeEpisodeProgressProvider(id).overrideWith((_) => Stream.value({})),
+  ];
+
   testWidgets(
     'une œuvre liée reprend le titre corrigé et Échap revient au film',
     (t) async {
@@ -243,30 +275,12 @@ void main() {
           .thenAnswer((_) async => const Result.ok(film));
       when(() => catalog.getAnime('a'))
           .thenAnswer((_) async => const Result.ok(_series));
-      final router = GoRouter(
-        initialLocation: '/catalog/${film.id}',
-        routes: [
-          GoRoute(
-            path: '/catalog/:id',
-            builder: (_, state) => Scaffold(
-              body: CatalogScreen(
-                animeId: state.pathParameters['id']!,
-                initialCard: state.extra as AnimeCard?,
-              ),
-            ),
-          ),
-        ],
-      );
-      addTearDown(router.dispose);
       await t.pumpWidget(
         app(
-          MaterialApp.router(theme: AppTheme.dark(), routerConfig: router),
+          catalogRouter(film.id),
           cache: corrected,
           extra: [
-            cachedCardProvider(film.id).overrideWith((_) => Stream.value(null)),
-            animeStateProvider(film.id).overrideWith((_) => Stream.value(null)),
-            animeEpisodeProgressProvider(film.id)
-                .overrideWith((_) => Stream.value({})),
+            ...emptyState(film.id),
             relatedProvider(film.id).overrideWith((_) async => [link]),
           ],
         ),
@@ -289,6 +303,211 @@ void main() {
       expect(find.text('Lire le film'), findsOneWidget);
     },
   );
+
+  const film = Anime(
+    id: 'anilist:1',
+    canonicalTitle: 'Voyage',
+    kind: 'movie',
+    status: 'finished',
+    genres: ['Animation', 'Aventure'],
+    episodes: [_episode],
+  );
+  AnimeCard suggestion(int n, {bool corrected = false}) => AnimeCard(
+    id: 'anilist:${n + 2}',
+    canonicalTitle: 'Voyage $n',
+    titleFr: corrected ? 'La grande traversée' : null,
+    coverImageUrl: corrected ? 'demo://nouvelle-affiche' : null,
+    seasonYear: 2020,
+    episodeCount: 1,
+    kind: 'movie',
+    status: 'finished',
+    genres: const ['Adventure'],
+    averageScore: 10 - n / 10,
+  );
+  final suggestions = {
+    for (final card in List.generate(12, (i) => suggestion(i + 1)))
+      card.id: card,
+  };
+
+  testWidgets(
+    'Films similaires : flèches, corrections, ouverture et retour par Échap',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1240, 1200));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final index = StreamController<Map<String, AnimeCard>>.broadcast();
+      addTearDown(index.close);
+      final corrected = suggestion(1, corrected: true);
+      final related = suggestion(0);
+      final warmed = <String>{};
+      when(() => catalog.getAnime(film.id))
+          .thenAnswer((_) async => const Result.ok(film));
+      when(() => catalog.getAnime(corrected.id)).thenAnswer(
+        (_) async => Result.ok(
+          Anime(
+            id: corrected.id,
+            canonicalTitle: corrected.canonicalTitle,
+            kind: 'movie',
+            status: 'finished',
+            episodes: [_episode],
+          ),
+        ),
+      );
+      await t.pumpWidget(
+        app(
+          catalogRouter(film.id),
+          index: index.stream,
+          extra: [
+            ...emptyState(film.id),
+            ...emptyState(corrected.id),
+            cachedCardProvider(related.id)
+                .overrideWith((_) => Stream.value(null)),
+            relatedProvider(film.id).overrideWith((_) async => [related]),
+            warmHomeProvider.overrideWith((_, target) async {
+              warmed.add(target.id);
+              return null;
+            }),
+          ],
+        ),
+      );
+      await t.pumpAndSettle();
+      final title = find.text('Films similaires');
+      expect(find.text('Lire le film'), findsOneWidget);
+      expect(title, findsNothing);
+      index.add({related.id: related, ...suggestions});
+      await t.pumpAndSettle();
+      expect(title, findsOneWidget);
+      expect(find.text(related.displayTitle), findsOneWidget);
+      expect(
+        t.getTopLeft(title).dy,
+        greaterThan(t.getBottomLeft(find.text(related.displayTitle)).dy),
+      );
+      expect(find.text('Voyage 1'), findsOneWidget);
+      expect(find.text('2020 · VOSTFR'), findsWidgets);
+      expect(warmed, contains(corrected.id));
+      expect(warmed, isNot(contains(suggestions.keys.last)));
+
+      index.add({related.id: related, ...suggestions, corrected.id: corrected});
+      await t.pumpAndSettle();
+      final first = find.text(corrected.displayTitle).hitTestable();
+      expect(first, findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is SmartImage && w.url == corrected.coverImageUrl,
+        ),
+        findsOneWidget,
+      );
+      final rail = find.byType(HomeRail);
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(t.getCenter(rail));
+      await t.pumpAndSettle();
+      await t.tap(
+        find.descendant(
+          of: rail,
+          matching: find.byIcon(Icons.chevron_right_rounded),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(first, findsNothing);
+      expect(find.text('Voyage 10').hitTestable(), findsOneWidget);
+      expect(warmed, contains(suggestions.keys.last));
+      await t.tap(
+        find.descendant(
+          of: rail,
+          matching: find.byIcon(Icons.chevron_left_rounded),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(first);
+      await t.pumpAndSettle();
+      final opened = t.widget<CatalogScreen>(find.byType(CatalogScreen));
+      expect(opened.animeId, corrected.id);
+      expect(opened.initialCard, same(corrected));
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(
+        t.widget<CatalogScreen>(find.byType(CatalogScreen)).animeId,
+        film.id,
+      );
+      expect(first, findsOneWidget);
+
+      index.add({});
+      await t.pumpAndSettle();
+      expect(title, findsNothing);
+      expect(rail, findsNothing);
+      expect(find.text('Dans le même univers'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Films similaires : un rejet hors index exclut aussi son alias', (
+    t,
+  ) async {
+    final rejected = suggestion(1);
+    const alias = AnimeCard(
+      id: 'api:1',
+      canonicalTitle: 'Voyage 1',
+      seasonYear: 2020,
+      kind: 'movie',
+      status: 'finished',
+      genres: ['Aventure'],
+    );
+    when(() => catalog.getAnime(film.id))
+        .thenAnswer((_) async => const Result.ok(film));
+    await t.pumpWidget(
+      app(
+        CatalogScreen(animeId: film.id),
+        index: Stream.value({alias.id: alias}),
+        extra: [
+          ...emptyState(film.id),
+          cachedCardProvider(rejected.id)
+              .overrideWith((_) => Stream.value(rejected)),
+        ],
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Films similaires'), findsOneWidget);
+    final scope = ProviderScope.containerOf(
+      t.element(find.byType(CatalogScreen)),
+    );
+    await scope
+        .read(heroTasteProvider.notifier)
+        .updateTaste(TasteSelection(disliked: [rejected]));
+    await t.pumpAndSettle();
+    expect(find.text('Films similaires'), findsNothing);
+  });
+
+  testWidgets('Films similaires : glissement à 320 px et texte à 200 %', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    when(() => catalog.getAnime(film.id))
+        .thenAnswer((_) async => const Result.ok(film));
+    await t.pumpWidget(
+      app(
+        CatalogScreen(animeId: film.id),
+        scale: 2,
+        index: Stream.value(suggestions),
+        extra: emptyState(film.id),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.scrollUntilVisible(
+      find.byType(HomeRail),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Films similaires'), findsOneWidget);
+    expect(find.text('Voyage 1').hitTestable(), findsOneWidget);
+    expect(find.text('VOSTFR'), findsWidgets);
+    expect(find.text('Voyage 3').hitTestable(), findsNothing);
+    await t.drag(find.byType(PosterCard).first, const Offset(-240, 0));
+    await t.pumpAndSettle();
+    expect(find.text('Voyage 3').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('fiche film, durée, crédits et action de lecture dédiée', (
     t,
