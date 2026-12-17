@@ -6,6 +6,8 @@ import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/user_anime_state.dart';
 import 'package:anima/domain/repositories/sync_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
+import 'package:anima/features/catalog/menus/anime_menu.dart';
+import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/library/library_screen.dart';
 import 'package:anima/features/search/browse_index.dart';
 import 'package:anima/shared/widgets/clay/clay_progress.dart';
@@ -48,6 +50,8 @@ Future<void> _render(
     ProviderScope(
       overrides: [
         libraryProvider.overrideWith((_) => states),
+        continueWatchingProvider.overrideWith((_) => Stream.value([])),
+        menuStatesProvider.overrideWith((_) => Stream.value({})),
         libraryCardsProvider.overrideWith((_) => Stream.value(_cards)),
         libraryMetadataProvider.overrideWith((_) async {}),
         browseIndexProvider.overrideWith((_) => Stream.value(_cards)),
@@ -77,6 +81,11 @@ Future<void> _render(
   await t.pumpAndSettle();
 }
 
+Future<void> _seeAll(WidgetTester t) async {
+  await t.tap(find.text('Voir tout'));
+  await t.pumpAndSettle();
+}
+
 void main() {
   testWidgets('Un téléphone large conserve deux colonnes', (t) async {
     await _render(
@@ -84,6 +93,7 @@ void main() {
       Stream.value([_entry('0'), _entry('1'), _entry('2')]),
       width: 430,
     );
+    await _seeAll(t);
     expect(
       t.getTopLeft(find.text('Titre 2')).dy,
       greaterThan(t.getTopLeft(find.text('Titre 0')).dy),
@@ -103,6 +113,8 @@ void main() {
       );
       stream.add([_entry('0')]);
       await t.pumpAndSettle();
+      expect(find.text('3 épisodes vus'), findsOneWidget);
+      await _seeAll(t);
       expect(find.text('Titre 0'), findsOneWidget);
     },
   );
@@ -144,6 +156,7 @@ void main() {
     'Deux affiches par ligne, progression uniquement si le total est connu',
     (t) async {
       await _render(t, Stream.value([_entry('0'), _entry('1')]));
+      await _seeAll(t);
       expect(
         t.getTopLeft(find.text('Titre 0')).dy,
         t.getTopLeft(find.text('Titre 1')).dy,
@@ -172,6 +185,7 @@ void main() {
           }),
         ],
       );
+      await _seeAll(t);
       final heart = find.byTooltip('Ajouter Titre 0 aux favoris');
       await t.tap(heart);
       await t.tap(heart);
@@ -256,6 +270,7 @@ void main() {
     expect(find.text('Aucun titre ne correspond'), findsOneWidget);
     await t.tap(find.text('Effacer les filtres'));
     await t.pumpAndSettle();
+    await _seeAll(t);
     expect(find.byTooltip('Ajouter Titre 0 aux favoris'), findsOneWidget);
   });
 

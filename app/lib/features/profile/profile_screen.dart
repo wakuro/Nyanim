@@ -9,6 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/sources/import_guest.dart';
 import '../../domain/entities/anime.dart';
 import '../../domain/entities/continue_watching.dart';
+import '../../domain/entities/user.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../shared/widgets/app_shell.dart';
 import '../../shared/widgets/clay/clay_button.dart';
@@ -19,8 +20,13 @@ import '../../shared/widgets/nyanim_state.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
 import '../home/home_controller.dart';
 import '../library/library_screen.dart';
+import '../settings/playback_cache.dart';
+import '../settings/playback_settings_dialog.dart';
 import '../sync/sync_indicator.dart';
 import '../sync/sync_status.dart';
+import 'profile_history.dart';
+
+part 'profile_phone.dart';
 
 /// La page de compte : qui l'on est, et ce qu'on a regardé.
 ///
@@ -61,6 +67,116 @@ class ProfileScreen extends ConsumerWidget {
     final known = etats.map((s) => index[s.animeId]).nonNulls;
     final films = known.where((card) => card.isMovie).length;
     final series = known.length - films;
+    final shortcuts = _Raccourcis(
+      series: series,
+      films: films,
+      favoris: etats.where((s) => s.isFavorite).length,
+      aVoir: etats.where((s) => s.status == WatchStatus.planToWatch).length,
+    );
+    final genres = _Genres(compte: _comptageGenres(etats, index));
+    final accountError = compte?.hasError == true
+        ? NyanimState(
+            title: 'Compte indisponible',
+            message: 'Vos informations de compte ne sont pas accessibles.',
+            action: 'Réessayer',
+            onAction: () => ref.invalidate(currentUserProvider),
+            compact: true,
+          )
+        : null;
+    final libraryError = bibliotheque.hasError
+        ? NyanimState(
+            title: 'Bibliothèque indisponible',
+            message: 'Le classement local n’a pas pu être lu.',
+            action: 'Réessayer',
+            onAction: () => ref.invalidate(libraryProvider),
+            compact: true,
+          )
+        : null;
+    final catalogError = cartes.hasError
+        ? NyanimState(
+            title: 'Catalogue indisponible',
+            message:
+                'Les catégories de votre bibliothèque ne sont pas accessibles.',
+            action: 'Réessayer',
+            onAction: () => ref.invalidate(libraryCardsProvider),
+            compact: true,
+          )
+        : null;
+    if (AppShell.isPhone(context)) {
+      final recent = [...etats]
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final last = reprises.firstOrNull;
+      final decor = [
+        index[last?.animeId]?.bannerImageUrl,
+        last?.bannerImageUrl,
+        for (final state in recent) index[state.animeId]?.bannerImageUrl,
+        last?.thumbnailUrl,
+        for (final state in recent) index[state.animeId]?.coverImageUrl,
+      ].whereType<String>().where((s) => s.trim().isNotEmpty).firstOrNull;
+      return SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _PhoneIdentity(
+              guest: guest,
+              pseudo: compte?.isLoading == true ? '…' : pseudo,
+              avatar: compte?.valueOrNull?['avatar_url'] as String?,
+              decor: decor,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, Space.xl),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ?accountError,
+                  ?libraryError,
+                  if (bibliotheque.isLoading)
+                    const Center(child: CircularProgressIndicator())
+                  else if (!bibliotheque.hasError)
+                    _PhoneStats(
+                      titles: etats.length,
+                      episodes: episodes,
+                      time: _Statistiques._duree(secondes),
+                    ),
+                  const SizedBox(height: Space.md),
+                  if (guest)
+                    const _GuestActions()
+                  else if (!config.demo)
+                    const _AccountActions(),
+                  const ProfileActivity(),
+                  const _ProfileLinks(),
+                  const SizedBox(height: Space.md),
+                  if (!bibliotheque.hasError &&
+                      !bibliotheque.isLoading &&
+                      etats.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: Space.sm),
+                      child: Text('Votre bibliothèque est vide.'),
+                    ),
+                  ClayButton(
+                    label: 'Ma bibliothèque',
+                    wrapLabel: true,
+                    icon: Icons.local_library_outlined,
+                    expand: true,
+                    onPressed: () => context.go('/library'),
+                  ),
+                  const SizedBox(height: Space.md),
+                  ?catalogError,
+                  if (bibliotheque.hasValue &&
+                      cartes.hasValue &&
+                      !bibliotheque.hasError &&
+                      !cartes.hasError) ...[
+                    shortcuts,
+                    const SizedBox(height: Space.md),
+                    genres,
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final gutter = MediaQuery.sizeOf(context).width < 700
         ? Space.md
         : Space.gutter;
@@ -79,23 +195,8 @@ class ProfileScreen extends ConsumerWidget {
             sliver: SliverList.list(
               children: [
                 _Fil(label: guest ? 'Profil local' : '@$pseudo'),
-                if (compte?.hasError == true)
-                  NyanimState(
-                    title: 'Compte indisponible',
-                    message:
-                        'Vos informations de compte ne sont pas accessibles.',
-                    action: 'Réessayer',
-                    onAction: () => ref.invalidate(currentUserProvider),
-                    compact: true,
-                  ),
-                if (bibliotheque.hasError)
-                  NyanimState(
-                    title: 'Bibliothèque indisponible',
-                    message: 'Le classement local n’a pas pu être lu.',
-                    action: 'Réessayer',
-                    onAction: () => ref.invalidate(libraryProvider),
-                    compact: true,
-                  ),
+                ?accountError,
+                ?libraryError,
                 if (bibliotheque.isLoading)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: Space.lg),
@@ -113,7 +214,7 @@ class ProfileScreen extends ConsumerWidget {
                       loading: compte?.isLoading ?? false,
                       guest: guest,
                       demo: config.demo,
-                      serverConfigured: _serverConfigured(config.apiBaseUrl),
+                      serverConfigured: config.hasAccountServer,
                       couvertures: _couvertures(etats, index),
                       titres: etats.length,
                       favoris: etats.where((s) => s.isFavorite).length,
@@ -148,29 +249,10 @@ class ProfileScreen extends ConsumerWidget {
                   },
                 ),
                 const SizedBox(height: Space.md),
-                if (cartes.hasError)
-                  NyanimState(
-                    title: 'Catalogue indisponible',
-                    message: 'Les catégories de votre bibliothèque ne sont pas accessibles.',
-                    action: 'Réessayer',
-                    onAction: () => ref.invalidate(libraryCardsProvider),
-                    compact: true,
-                  ),
-                if (!cartes.hasError)
-                  _Raccourcis(
-                    series: series,
-                    films: films,
-                    favoris: etats.where((s) => s.isFavorite).length,
-                    aVoir: etats
-                        .where((s) => s.status == WatchStatus.planToWatch)
-                        .length,
-                  ),
+                catalogError ?? shortcuts,
                 const SizedBox(height: Space.md),
                 LayoutBuilder(
                   builder: (context, c) {
-                    final genres = _Genres(
-                      compte: _comptageGenres(etats, index),
-                    );
                     final activiteWidget = _Activite(
                       items: reprises,
                       hasError: activite.hasError,
@@ -201,16 +283,6 @@ class ProfileScreen extends ConsumerWidget {
         ],
       ),
     );
-  }
-
-  // Le build autonome utilise sync.invalid. Ne pas contacter le serveur
-  // pour ouvrir le profil local, même si une adresse a été configurée.
-  static bool _serverConfigured(String url) {
-    final uri = Uri.tryParse(url);
-    return uri != null &&
-        (uri.scheme == 'https' || uri.scheme == 'http') &&
-        uri.host.isNotEmpty &&
-        !uri.host.endsWith('.invalid');
   }
 
   /// Les affiches qui composent le bandeau : les plus récemment touchées.
@@ -389,6 +461,13 @@ class _Identite extends StatelessWidget {
                             valeur: favoris,
                             libelle: favoris == 1 ? 'favori' : 'favoris',
                           ),
+                          if (guest && !serverConfigured && !demo)
+                            ClayButton(
+                              label: 'Configurer la synchronisation',
+                              icon: Icons.cloud_outlined,
+                              wrapLabel: true,
+                              onPressed: () => context.push('/auth/login'),
+                            ),
                           if (guest && serverConfigured) ...[
                             ClayButton(
                               label: 'Se connecter',

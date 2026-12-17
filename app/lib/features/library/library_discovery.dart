@@ -34,7 +34,11 @@ class _LibraryDiscovery extends ConsumerWidget {
       tone: context.palette.brand,
       child: SingleChildScrollView(
         padding: EdgeInsets.only(
-          top: compact ? AppShell.barHeight + Space.xs : AppShell.topInset,
+          top: AppShell.isPhone(context)
+              ? Space.xs
+              : compact
+              ? AppShell.barHeight + Space.xs
+              : AppShell.topInset,
           bottom: Space.xxl,
         ),
         child: Column(

@@ -11,6 +11,14 @@
 
 ![Accueil de Nyanim avec le film No Game No Life Zero](docs/images/accueil.jpg)
 
+## Au premier lancement
+
+Choisis la **VOSTFR** ou la **VF**, puis sélectionne **trois à cinq œuvres que tu as déjà vues et aimées**. Dix-huit affiches sont disponibles hors ligne. La recherche complète cette sélection avec les titres du catalogue. Ces choix personnalisent tes recommandations sans créer de fausses reprises ni modifier ton temps de visionnage. Si tu as déjà un profil sur cet appareil, tu retrouves directement ton accueil.
+
+![Langue de lecture, choix des œuvres et compte facultatif sur téléphone](docs/images/premier-lancement.jpg)
+
+Tu peux **continuer sans compte**. Pour retrouver ton suivi sur plusieurs appareils, indique l’adresse HTTPS de ton [serveur de compte Nyanim](SERVER.md#comment-les-applications-se-connectent) au premier lancement ou depuis ton profil. Aucun serveur public n’est configuré par défaut. [Voir le premier lancement sur Mac](docs/images/premier-lancement-mac.jpg).
+
 ## Qu’est-ce que je regarde ce soir ?
 
 Tu as vu les huit épisodes disponibles d’une saison qui en comptera douze ? La série quitte l’accueil. Elle revient dans **À suivre** dès que le neuvième est disponible en VOSTFR. Tu peux toujours la retrouver dans ta bibliothèque.
@@ -50,6 +58,10 @@ Au premier lancement, le profil invité est prêt. Nyaa.si et le moteur de lectu
 <img src="docs/images/galerie-mobile.jpg" width="290" alt="Accueil de Nyanim sur téléphone : galerie d’affiches avec Frieren au centre et navigation en bas">
 
 Sur téléphone, balaie les affiches ou touche celle d’à côté pour la centrer. Touche l’affiche centrale pour ouvrir la fiche. Un appui long sur **Ma liste** permet de changer le statut ou d’ajouter un favori. Les onglets **Accueil**, **Explorer**, **Planning** et **Bibliothèque** restent en bas de l’écran.
+
+![Fiche, Explorer, Planning, Bibliothèque et Profil sur téléphone, avec des données de démonstration](docs/images/plein-cadre.jpg)
+
+Depuis la fiche, fais défiler les épisodes de la saison. Dans **Explorer**, filtre par genre ou par format. Le **Planning** distingue les horaires estimés. Retrouve tes séries et tes films dans **Bibliothèque**, et ton historique en touchant l’icône du profil depuis l’accueil.
 
 Sur Android et iOS, la lecture passe actuellement par une API personnelle compatible. Tu peux en ajouter plusieurs dans les réglages.
 

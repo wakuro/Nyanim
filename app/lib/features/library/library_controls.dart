@@ -16,6 +16,7 @@ const _sortLabels = {
 
 class _LibraryControls extends ConsumerWidget {
   const _LibraryControls({
+    required this.phone,
     required this.kindCounts,
     required this.statusCounts,
     required this.resultCount,
@@ -23,6 +24,7 @@ class _LibraryControls extends ConsumerWidget {
     required this.onRandom,
   });
 
+  final bool phone;
   final Map<LibraryKind, int> kindCounts;
   final Map<WatchStatus?, int> statusCounts;
   final int resultCount;
@@ -56,7 +58,7 @@ class _LibraryControls extends ConsumerWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      'Ma bibliothèque',
+                      phone ? 'Recherche' : 'Ma bibliothèque',
                       style: compact
                           ? theme.headlineMedium
                           : theme.displayMedium,

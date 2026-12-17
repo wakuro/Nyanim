@@ -31,6 +31,7 @@ import 'package:anima/core/config/app_config.dart';
 import 'package:anima/data/local/database.dart';
 import 'package:anima/data/remote/api_client.dart';
 import 'package:anima/data/repositories/auth_repository_impl.dart';
+import 'package:anima/data/repositories/first_run_store.dart';
 import 'package:anima/data/repositories/local_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:dio/dio.dart';
@@ -163,6 +164,174 @@ void main() {
     );
   });
 
+  test('inscription : transférer les goûts sans refaire le parcours, restaurer sur un nouveau profil, préserver les modifications locales', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final cards = starterCards.values.take(3).toList();
+    await FirstRunStore.save('guest', 'vf', cards);
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    Map<String, dynamic>? synced;
+    bool legacy = false;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          final signingUp = request.path.endsWith('/register');
+          if (request.path.startsWith('/api/auth/')) {
+            final email = (request.data as Map)['email'];
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: {
+                  'needs_onboarding': signingUp,
+                  'user': {
+                    'id': email,
+                    'email': email,
+                    'role': 'user',
+                    'is_email_verified': true,
+                  },
+                  'tokens': {
+                    'access_token': 'access',
+                    'refresh_token': 'refresh',
+                    'device_id': 'd',
+                    'expires_in': 900,
+                  },
+                },
+              ),
+            );
+          } else {
+            expect(request.headers['Authorization'], 'Bearer access');
+            if (request.method == 'POST') {
+              if (legacy &&
+                  (request.data as Map).containsKey('initial_likes')) {
+                handler.reject(
+                  DioException(
+                    requestOptions: request,
+                    response: Response(
+                      requestOptions: request,
+                      statusCode: 422,
+                      data: {
+                        'detail': [
+                          {
+                            'type': 'extra_forbidden',
+                            'loc': ['body', 'initial_likes'],
+                          },
+                        ],
+                      },
+                    ),
+                  ),
+                );
+                return;
+              }
+              synced = request.data as Map<String, dynamic>;
+            }
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: {...?synced, 'onboarding_completed': true},
+              ),
+            );
+          }
+        },
+      ),
+    );
+    final auth = AuthRepositoryImpl(
+      dio: dio,
+      tokenStorage: stockage,
+      guestProfile: 'guest',
+    );
+    const email = 'new@example.org';
+    final profile = stockage.databaseFor(email);
+    expect(
+      (await auth.register(
+        email,
+        'password',
+        null,
+        useGuestChoices: true,
+      )).valueOrNull!.$3,
+      isFalse,
+    );
+    expect(synced?['preferred_langs'], ['vf', 'vostfr']);
+    expect(synced?['initial_likes'], cards.map((c) => c.id).toList());
+    expect(
+      prefs.getStringList('local.taste.$profile'),
+      prefs.getStringList('local.taste.guest'),
+    );
+    final other = 'other@example.org';
+    expect(
+      (await auth.register(other, 'password', null)).valueOrNull!.$3,
+      isTrue,
+    );
+    expect(
+      prefs.containsKey('local.taste.${stockage.databaseFor(other)}'),
+      isFalse,
+    );
+    final existing = 'existing@example.org';
+    await prefs.setStringList('local.taste.${stockage.databaseFor(existing)}', [
+      '-anilist:1',
+    ]);
+    expect(
+      (await auth.register(existing, 'password', null)).valueOrNull!.$3,
+      isFalse,
+    );
+    expect(
+      prefs.getStringList('local.taste.${stockage.databaseFor(existing)}'),
+      ['-anilist:1'],
+    );
+    final current = synced;
+    legacy = true;
+    expect(
+      (await auth.register(
+        'old@example.org',
+        'password',
+        null,
+        useGuestChoices: true,
+      )).valueOrNull!.$3,
+      isFalse,
+    );
+    expect(synced, {
+      'preferred_langs': ['vf', 'vostfr'],
+    });
+    synced = current;
+    await prefs.clear();
+    await auth.login(email, 'password');
+    expect(
+      (await LocalSettingsRepository(
+        profile,
+      ).getPreferences()).valueOrNull!.preferredLangs,
+      ['vf'],
+    );
+    expect(prefs.getStringList('local.taste.$profile'), hasLength(3));
+    await prefs.setStringList('local.taste.$profile', []);
+    await auth.login(email, 'password');
+    expect(prefs.getStringList('local.taste.$profile'), isEmpty);
+  });
+
+  test('le parcours du compte reprend après interruption puis reste terminé après rotation du jeton', () async {
+    await stockage.save(
+      userId: 'initial',
+      deviceId: 'phone',
+      accessToken: 'access',
+      refreshToken: 'refresh',
+      needsOnboarding: true,
+    );
+    Future<bool> restart() async {
+      final restored = TokenStorage(trousseau, serverUrl: config.apiBaseUrl);
+      addTearDown(restored.dispose);
+      return (await restored.session)!.needsOnboarding;
+    }
+
+    expect(await restart(), isTrue);
+    final session = (await stockage.session)!;
+    await stockage.finishOnboarding(session);
+    await stockage.rotate(
+      expected: session,
+      accessToken: 'new',
+      refreshToken: 'next',
+    );
+    expect(await restart(), isFalse);
+  });
+
   Future<ApiClient> client(_Serveur serveur) async {
     final client = ApiClient(
       config: config,
@@ -178,6 +347,41 @@ void main() {
       ? null
       : (jsonDecode(trousseau.valeurs.values.single) as Map)['refresh_token']
             as String?;
+
+  test('le serveur reconnaît la même installation après redémarrage, sans identifiant commun entre serveurs', () async {
+    SharedPreferences.setMockInitialValues({});
+    Future<String> install(AppConfig config, String route) async {
+      final storage = TokenStorage(trousseau, serverUrl: config.apiBaseUrl);
+      addTearDown(storage.dispose);
+      final api = ApiClient(config: config, tokenStorage: storage);
+      addTearDown(() => api.dio.close(force: true));
+      api.dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) => handler.resolve(
+            Response(requestOptions: request, statusCode: 200),
+          ),
+        ),
+      );
+      final response = await api.dio.post<void>(route);
+      final headers = response.requestOptions.headers;
+      expect(headers['X-Device-Platform'], isNotEmpty);
+      expect(headers['X-Device-Install-Id'], isNotEmpty);
+      return headers['X-Device-Install-Id'] as String;
+    }
+
+    final first = await install(config, '/api/auth/register');
+    expect(await install(config, '/api/auth/login'), first);
+    expect(
+      await install(
+        const AppConfig(
+          apiBaseUrl: 'https://second.test',
+          environment: AppEnvironment.dev,
+        ),
+        '/api/auth/login',
+      ),
+      isNot(first),
+    );
+  });
 
   test('une fiche ne peut pas remplacer le cache personnel avec un jeton expiré même sur un ancien serveur', () async {
     final serveur = _Serveur((

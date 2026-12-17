@@ -10,8 +10,9 @@ abstract interface class AuthRepository {
   Future<Result<(User, AuthTokens, bool needsOnboarding), AppFailure>> register(
     String email,
     String password,
-    String? displayName,
-  );
+    String? displayName, {
+    bool useGuestChoices = false,
+  });
 
   Future<Result<Unit, AppFailure>> logout();
 

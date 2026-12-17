@@ -13,10 +13,13 @@ import '../../shared/widgets/clay/clay_tappable.dart';
 import '../../shared/widgets/media/poster_card.dart';
 import '../../shared/widgets/media/smart_image.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
+import '../browse/phone_catalog.dart';
 import '../catalog/menus/anime_menu.dart';
 import '../catalog/catalog_controller.dart';
 import 'simulcast_controller.dart';
 import 'simulcast_posters.dart';
+
+part 'simulcast_phone.dart';
 
 /// Le jour affiché dans le panneau. Nul = aujourd'hui.
 ///
@@ -60,6 +63,13 @@ String _dateLabel(DateTime d) => '${d.day} ${_months[d.month - 1]}';
 String _episodes(int count) =>
     count == 0 ? 'aucun épisode' : '$count épisode${count > 1 ? 's' : ''}';
 
+String? _estimatedTime(SimulcastEntry entry) {
+  if (!entry.timeIsEstimated) return null;
+  final hh = entry.airsAt.hour.toString().padLeft(2, '0');
+  final mm = entry.airsAt.minute.toString().padLeft(2, '0');
+  return '$hh:$mm';
+}
+
 class SimulcastScreen extends ConsumerWidget {
   const SimulcastScreen({super.key});
 
@@ -72,15 +82,16 @@ class SimulcastScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
     final async = ref.watch(simulcastScreenProvider);
+    final phone = AppShell.isPhone(context);
     final entries = async.valueOrNull;
     void retry() => ref.read(simulcastProvider.notifier).refresh();
     if (entries == null) {
       return AmbientBackdrop(
         tone: p.brand,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             Space.md,
-            AppShell.topInset,
+            phone ? 0 : AppShell.topInset,
             Space.md,
             Space.md,
           ),
@@ -119,6 +130,15 @@ class SimulcastScreen extends ConsumerWidget {
     // Le jour retenu doit rester dans la fenêtre : gardé d'un jour à
     // l'autre, il finirait sinon par désigner une date sortie du planning.
     final actif = days.contains(choisi) ? choisi! : today;
+    if (phone) {
+      return _PhonePlanning(
+        byDay: byDay,
+        today: today,
+        active: actif,
+        onSelect: (day) => ref.read(simulcastDayProvider.notifier).state = day,
+        onRetry: async.hasError ? retry : null,
+      );
+    }
     final duJour = byDay[actif]!..sort((a, b) => a.airsAt.compareTo(b.airsAt));
 
     return AmbientBackdrop(
@@ -320,8 +340,9 @@ class _WeekRailState extends State<_WeekRail> {
           ? LayoutBuilder(
               builder: (context, constraints) {
                 const gap = Space.xxs;
-                final minWidth =
-                    MediaQuery.textScalerOf(context).scale(26) + Space.sm;
+                final minWidth = AppShell.isPhone(context)
+                    ? MediaQuery.textScalerOf(context).scale(36)
+                    : MediaQuery.textScalerOf(context).scale(26) + Space.sm;
                 final columns =
                     (constraints.maxWidth + gap) / (minWidth + gap) >= 7
                     ? 7
@@ -375,6 +396,57 @@ class _DayCard extends StatelessWidget {
     final teinte = isActive ? accent : p.textHigh;
     final label =
         '${_dayLabel(day)} ${_dateLabel(day)}, ${isToday ? "aujourd’hui, " : ""}${_episodes(count)}';
+
+    if (AppShell.isPhone(context)) {
+      final ink = isActive ? theme.colorScheme.onPrimary : p.textHigh;
+      return Semantics(
+        selected: isActive,
+        child: ClayTappable(
+          onTap: onTap,
+          focusNode: focusNode,
+          semanticLabel: label,
+          hoverLift: 0,
+          builder: (_, hovered, _) => ExcludeSemantics(
+            child: Container(
+              alignment: Alignment.center,
+              constraints: const BoxConstraints(minHeight: 64),
+              padding: const EdgeInsets.symmetric(vertical: Space.xs),
+              decoration: BoxDecoration(
+                borderRadius: Radii.rPill,
+                color: isActive
+                    ? p.galleryAccent
+                    : hovered
+                    ? p.surfaceHigh
+                    : null,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _dayLabel(day).substring(0, 3),
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: ink,
+                      fontSize: 12,
+                      letterSpacing: 0,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: Space.xxs),
+                  Text(
+                    '${day.day}',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: ink,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Semantics(
       selected: isActive,
@@ -699,9 +771,10 @@ class _PlanningMessage extends StatelessWidget {
 
 /// Sur une ligne large, le survol agrandit l'affiche et révèle le synopsis.
 class _EpisodeRow extends ConsumerWidget {
-  const _EpisodeRow({required this.entry});
+  const _EpisodeRow({required this.entry, this.featured = false});
 
   final SimulcastEntry entry;
+  final bool featured;
 
   static const double _poster = 74;
 
@@ -716,6 +789,9 @@ class _EpisodeRow extends ConsumerWidget {
     final anime = publicWork(id)
         ? ref.watch(cachedCardProvider(id)).valueOrNull ?? entry.anime
         : entry.anime;
+    if (AppShell.isPhone(context)) {
+      return _PhoneEpisode(entry: entry, anime: anime, featured: featured);
+    }
     final tone = animeTone(p, anime.colorHex);
 
     return LayoutBuilder(
@@ -865,14 +941,13 @@ class _EpisodeRow extends ConsumerWidget {
   Widget _airTime(BuildContext context, {required bool compact}) {
     final theme = Theme.of(context);
     final color = context.palette.textMid;
-    if (!entry.timeIsEstimated) {
+    final time = _estimatedTime(entry);
+    if (time == null) {
       return Text(
         'Heure à confirmer',
         style: theme.textTheme.bodySmall?.copyWith(color: color),
       );
     }
-    final hh = entry.airsAt.hour.toString().padLeft(2, '0');
-    final mm = entry.airsAt.minute.toString().padLeft(2, '0');
     final style = compact
         ? theme.textTheme.titleMedium
         : theme.textTheme.headlineSmall;
@@ -881,7 +956,7 @@ class _EpisodeRow extends ConsumerWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          '$hh:$mm',
+          time,
           style: style?.copyWith(
             color: theme.colorScheme.primary,
             fontWeight: FontWeight.w800,

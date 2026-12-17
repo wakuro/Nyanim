@@ -6,15 +6,21 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/entities/anime.dart';
 import '../../shared/widgets/app_shell.dart';
 import '../../shared/widgets/clay/clay_chip.dart';
+import '../../shared/widgets/clay/clay_progress.dart';
+import '../../shared/widgets/clay/clay_tappable.dart';
 import '../../shared/widgets/media/poster_card.dart';
+import '../../shared/widgets/media/smart_image.dart';
 import '../../shared/widgets/nyanim_state.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
 import '../catalog/menus/anime_menu.dart';
 import '../home/home_controller.dart';
 import '../search/browse_index.dart';
 import '../search/search_overlay.dart';
+import 'phone_catalog.dart';
 
 export '../search/browse_index.dart' show browseIndexProvider;
+
+part 'browse_phone.dart';
 
 /// Navigation par catégorie, servie par le **cache local**.
 ///
@@ -35,15 +41,20 @@ class BrowseScreen extends ConsumerWidget {
     final refresh = ref.watch(homeRefreshProvider);
     final index = ref.watch(browseIndexProvider);
     final all = index.valueOrNull?.values.toList() ?? <AnimeCard>[];
-    final cards = _cards(all);
-    final genres = _genresOf(all);
+    final phone = AppShell.isPhone(context);
+    final cards = _cards(all, phone: phone);
+    final genres = _genresOf(all, phone: phone);
     final narrow = MediaQuery.sizeOf(context).width < 700;
-    final gutter = narrow ? Space.md : Space.gutter;
+    final gutter = phone
+        ? phoneGutter
+        : narrow
+        ? Space.md
+        : Space.gutter;
     final text = Theme.of(context).textTheme;
 
-    void selectGenre(String? value) {
+    void select(String? filter, String? value) {
       final query = {
-        if (filter != null) 'f': filter!,
+        if (filter != null) 'f': filter,
         if (value != null) 'g': value,
       };
       context.go(
@@ -54,10 +65,21 @@ class BrowseScreen extends ConsumerWidget {
       );
     }
 
-    return AmbientBackdrop(
-      tone: context.palette.brand,
-      child: CustomScrollView(
-        slivers: [
+    final discover =
+        phone && filter == null && genre == null && cards.any(_illustrated);
+    final scroll = CustomScrollView(
+      key: phone ? ValueKey((filter, genre)) : null,
+      slivers: [
+        if (phone)
+          SliverToBoxAdapter(
+            child: _BrowseHeader(
+              filter: filter,
+              genre: genre,
+              genres: genres,
+              select: select,
+            ),
+          )
+        else
           SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.fromLTRB(
@@ -94,7 +116,7 @@ class BrowseScreen extends ConsumerWidget {
                           _GenreChip(
                             label: g ?? 'Tous les genres',
                             selected: g?.toLowerCase() == genre?.toLowerCase(),
-                            onTap: () => selectGenre(g),
+                            onTap: () => select(filter, g),
                           ),
                       ],
                     ),
@@ -103,63 +125,79 @@ class BrowseScreen extends ConsumerWidget {
               ),
             ),
           ),
-          // Le réseau ne bloque jamais la consultation du catalogue local.
-          if (cards.isNotEmpty)
-            SliverPadding(
-              padding: EdgeInsets.symmetric(horizontal: gutter),
-              sliver: _BrowseGrid(cards: cards),
-            )
-          else if (all.isEmpty && (index.isLoading || refresh.isLoading))
-            SliverToBoxAdapter(
-              child: Semantics(
-                liveRegion: true,
-                child: Text(
-                  'Premier chargement du catalogue…',
-                  textAlign: TextAlign.center,
-                  style: text.bodyLarge,
-                ),
-              ),
-            )
-          else if (all.isEmpty && (index.hasError || refresh.hasError))
-            SliverToBoxAdapter(
-              child: NyanimState(
-                title: 'Catalogue indisponible',
-                message: index.hasError
-                    ? 'Impossible de lire le catalogue sur cet appareil.'
-                    : 'Impossible de charger le catalogue. Vérifiez votre connexion.',
-                icon: Icons.cloud_off_rounded,
-                action: 'Réessayer',
-                onAction: () {
-                  if (index.hasError) ref.invalidate(browseIndexProvider);
-                  if (refresh.hasError) ref.invalidate(homeRefreshProvider);
-                },
-              ),
-            )
-          else if (genre != null)
-            SliverToBoxAdapter(
-              child: NyanimState(
-                title: 'Aucune œuvre dans ce genre',
-                message:
-                    'Le catalogue local ne contient pas encore d’œuvre du genre « $genre ».',
-                icon: Icons.category_outlined,
-                action: 'Tous les genres',
-                onAction: () => selectGenre(null),
-              ),
-            )
-          else
-            SliverToBoxAdapter(
-              child: NyanimState(
-                title: 'Le catalogue local est vide',
-                message: 'Recherchez une œuvre dans le catalogue complet du serveur.',
-                icon: Icons.travel_explore_rounded,
-                action: 'Ouvrir la recherche',
-                onAction: () => showSearchOverlay(context),
+        // Le réseau ne bloque jamais la consultation du catalogue local.
+        if (discover)
+          _Discovery(cards: cards, select: select)
+        else if (cards.isNotEmpty)
+          SliverPadding(
+            padding: EdgeInsets.symmetric(horizontal: gutter),
+            sliver: _BrowseGrid(cards: cards),
+          )
+        else if (all.isEmpty && (index.isLoading || refresh.isLoading))
+          SliverToBoxAdapter(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                'Premier chargement du catalogue…',
+                textAlign: TextAlign.center,
+                style: text.bodyLarge,
               ),
             ),
-          const SliverToBoxAdapter(child: SizedBox(height: Space.xxxl)),
-        ],
-      ),
+          )
+        else if (all.isEmpty && (index.hasError || refresh.hasError))
+          SliverToBoxAdapter(
+            child: NyanimState(
+              title: 'Catalogue indisponible',
+              message: index.hasError
+                  ? 'Impossible de lire le catalogue sur cet appareil.'
+                  : 'Impossible de charger le catalogue. Vérifiez votre connexion.',
+              icon: Icons.cloud_off_rounded,
+              action: 'Réessayer',
+              onAction: () {
+                if (index.hasError) ref.invalidate(browseIndexProvider);
+                if (refresh.hasError) ref.invalidate(homeRefreshProvider);
+              },
+            ),
+          )
+        else if (genre != null)
+          SliverToBoxAdapter(
+            child: NyanimState(
+              title: 'Aucune œuvre dans ce genre',
+              message: phone && filter != null
+                  ? 'Aucune œuvre du genre « $genre » ne correspond à ce filtre.'
+                  : 'Le catalogue local ne contient pas encore d’œuvre du genre « $genre ».',
+              icon: Icons.category_outlined,
+              action: 'Tous les genres',
+              onAction: () => select(filter, null),
+            ),
+          )
+        else if (phone && all.isNotEmpty)
+          SliverToBoxAdapter(
+            child: NyanimState(
+              title: 'Aucune œuvre dans ce format',
+              message: 'Essayez un autre filtre dans votre catalogue.',
+              icon: Icons.filter_alt_off_outlined,
+              action: 'Tout afficher',
+              onAction: () => select(null, null),
+            ),
+          )
+        else
+          SliverToBoxAdapter(
+            child: NyanimState(
+              title: 'Le catalogue local est vide',
+              message:
+                  'Recherchez une œuvre dans le catalogue complet du serveur.',
+              icon: Icons.travel_explore_rounded,
+              action: 'Ouvrir la recherche',
+              onAction: () => showSearchOverlay(context),
+            ),
+          ),
+        const SliverToBoxAdapter(child: SizedBox(height: Space.xxxl)),
+      ],
     );
+    return phone
+        ? scroll
+        : AmbientBackdrop(tone: context.palette.brand, child: scroll);
   }
 
   String get _title => switch (filter) {
@@ -167,13 +205,20 @@ class BrowseScreen extends ConsumerWidget {
     _ => genre ?? 'Catalogue',
   };
 
-  List<AnimeCard> _cards(List<AnimeCard> all) {
+  List<AnimeCard> _cards(List<AnimeCard> all, {required bool phone}) {
     var result = all;
 
+    if (phone && (filter == 'movies' || filter == 'series')) {
+      result = result.where((c) => c.isMovie == (filter == 'movies')).toList();
+    }
+
     if (genre != null) {
+      final key = (phone ? genreLabel(genre!) : genre!).toLowerCase();
       result = result
           .where(
-            (c) => c.genres.any((g) => g.toLowerCase() == genre!.toLowerCase()),
+            (c) => c.genres.any(
+              (g) => (phone ? genreLabel(g) : g).toLowerCase() == key,
+            ),
           )
           .toList();
     }
@@ -184,7 +229,8 @@ class BrowseScreen extends ConsumerWidget {
 
   /// Les genres réellement présents en cache. Une liste figée d'AniList
   /// afficherait des catégories systématiquement vides.
-  List<String> _genresOf(List<AnimeCard> all) {
+  List<String> _genresOf(List<AnimeCard> all, {required bool phone}) {
+    if (phone) return {for (final c in all) ..._labels(c)}.toList()..sort();
     final set = <String>{for (final c in all) ...c.genres};
     final list = set.toList()..sort();
     return list;

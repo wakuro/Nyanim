@@ -6,15 +6,23 @@ import 'package:anima/data/remote/api_client.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/continue_watching.dart';
 import 'package:anima/domain/entities/user_anime_state.dart';
+import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/library/library_screen.dart';
 import 'package:anima/features/profile/profile_screen.dart';
+import 'package:anima/features/profile/profile_history.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _Session extends Fake implements AccountSession {}
+class _Session extends Fake implements AccountSession {
+  @override
+  String get databaseFile => 'test.sqlite';
+}
+
+class _Catalog extends Fake implements CatalogRepository {}
 
 final _state = UserAnimeState(
   animeId: 'film',
@@ -56,10 +64,13 @@ Future<void> _open(
   t.view.physicalSize = const Size(320, 640);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
+  SharedPreferences.setMockInitialValues({});
   await t.pumpWidget(
     ProviderScope(
       overrides: [
         accountSessionProvider.overrideWithValue(_Session()),
+        catalogRepositoryProvider.overrideWithValue(_Catalog()),
+        finishedReadingsProvider.overrideWith((_, _) => Stream.value([])),
         currentUserProvider.overrideWith(
           (_) =>
               account?.call() ??
@@ -138,7 +149,7 @@ void main() {
   ) async {
     await _open(t);
     await _show(t, find.text('Mes goûts'));
-    expect(find.text('bibliothèque vide'), findsOneWidget);
+    expect(find.text('Votre bibliothèque est vide.'), findsOneWidget);
     await _show(t, find.text('Ma bibliothèque'));
     await _show(t, find.text('À VOIR'));
     await _show(t, find.textContaining('Suivez quelques œuvres'));
@@ -153,8 +164,13 @@ void main() {
     await _show(t, find.text('30 min'));
     await _show(t, find.text('FILMS'));
     await _show(t, find.text('Aventure'));
-    await _show(t, find.text('Reprendre'));
-    await _show(t, find.text('50 %'));
+    await _show(t, find.text('30 min restantes'));
+    expect(
+      t
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      .5,
+    );
     expect(
       t.renderObject<RenderParagraph>(find.text('Lune')).didExceedMaxLines,
       isFalse,
@@ -183,14 +199,14 @@ void main() {
       library: () => ++attempts == 1 ? states.stream : Stream.value([]),
     );
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    expect(find.text('bibliothèque vide'), findsNothing);
+    expect(find.text('Votre bibliothèque est vide.'), findsNothing);
     states.addError(StateError('lecture'));
     await t.pumpAndSettle();
-    expect(find.text('bibliothèque vide'), findsNothing);
+    expect(find.text('Votre bibliothèque est vide.'), findsNothing);
     await _show(t, find.text('Réessayer'));
     await t.tap(find.text('Réessayer'));
     await t.pumpAndSettle();
-    await _show(t, find.text('bibliothèque vide'));
+    await _show(t, find.text('Votre bibliothèque est vide.'));
   });
 
   testWidgets(
@@ -235,12 +251,12 @@ void main() {
             ? Stream.error(StateError('activité'))
             : Stream.value([_item]),
       );
-      await _show(t, find.text('Activité récente'));
+      await _show(t, find.text('Dernière lecture'));
       expect(find.textContaining('Rien de commencé'), findsNothing);
       await _show(t, find.text('Réessayer'));
       await t.tap(find.text('Réessayer'));
       await t.pumpAndSettle();
-      await _show(t, find.text('Reprendre'));
+      await _show(t, find.text('30 min restantes'));
     },
   );
 }

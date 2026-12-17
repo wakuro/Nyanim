@@ -173,9 +173,10 @@ void main() {
   });
 
   testWidgets(
-    'sans serveur, le profil propose uniquement des actions locales',
+    'sans serveur, le profil propose la configuration sans appel réseau',
     (t) async {
       await open(t, server: 'https://sync.invalid');
+      expect(find.text('Configurer la synchronisation'), findsOneWidget);
       expect(find.textContaining('sans compte'), findsOneWidget);
       expect(find.text('Se connecter'), findsNothing);
       expect(find.text('Créer un compte'), findsNothing);

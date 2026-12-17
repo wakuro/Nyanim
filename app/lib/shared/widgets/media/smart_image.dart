@@ -96,6 +96,15 @@ class SmartImage extends StatelessWidget {
     );
 
     if (url == null || url.isEmpty) return placeholder(failed: true);
+    if (url.startsWith('assets/welcome/')) {
+      return Image.asset(
+        url,
+        fit: fit,
+        alignment: alignment,
+        excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => placeholder(failed: true),
+      );
+    }
     // Les bandeaux de démonstration sont des aplats, sans fichier à télécharger.
     if (url.startsWith('demo://')) return placeholder();
 

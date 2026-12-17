@@ -9,6 +9,7 @@ library;
 import 'package:anima/core/theme/app_theme.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/user_anime_state.dart';
+import 'package:anima/features/catalog/menus/anime_menu.dart';
 import 'package:anima/features/library/library_screen.dart';
 import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/profile/profile_screen.dart';
@@ -59,6 +60,7 @@ Future<void> _poser(WidgetTester tester) async {
     ProviderScope(
       overrides: [
         libraryProvider.overrideWith((ref) => Stream.value(_etats)),
+        menuStatesProvider.overrideWith((_) => Stream.value({})),
         libraryCardsProvider.overrideWith((ref) => Stream.value(_catalogue)),
         libraryMetadataProvider.overrideWith((_) async {}),
       ],
@@ -101,6 +103,7 @@ void main() {
           ProviderScope(
             overrides: [
               libraryProvider.overrideWith((_) => Stream.value(_etats)),
+              menuStatesProvider.overrideWith((_) => Stream.value({})),
               libraryCardsProvider.overrideWith(
                 (_) => Stream.value(_catalogue),
               ),

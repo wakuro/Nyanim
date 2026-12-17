@@ -6,7 +6,9 @@ import 'auth_controller.dart';
 import 'auth_form.dart';
 
 class RegisterScreen extends ConsumerWidget {
-  const RegisterScreen({super.key});
+  const RegisterScreen({super.key, this.fromWelcome = false});
+
+  final bool fromWelcome;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -14,6 +16,7 @@ class RegisterScreen extends ConsumerWidget {
     final controller = ref.read(registerControllerProvider.notifier);
     return AuthForm(
       registering: true,
+      fromWelcome: fromWelcome,
       loading: state is RegisterInProgress,
       success: state is RegisterSuccess,
       failure: state is RegisterFailed ? state.failure : null,

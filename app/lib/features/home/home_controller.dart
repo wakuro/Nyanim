@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/di/providers.dart';
 import '../../core/result.dart';
+import '../../data/repositories/first_run_store.dart';
 import '../../data/sources/local_catalog.dart';
 import '../../data/sources/plugins.dart';
 import '../../domain/entities/anime.dart';
@@ -133,6 +134,10 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
   final String? _key;
   final bool local;
   final CatalogRepository _catalog;
+  Map<String, AnimeCard> _references = const {};
+  Set<String> genresFor(Set<String> ids) => {
+    for (final id in ids) ...genreKeys(_references[id]?.genres ?? const []),
+  };
   bool _saved = false;
   Future<Result<TasteSelection, AppFailure>>? _pending;
   TasteSelection? _selection;
@@ -162,6 +167,12 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
     final cached = await _preferences();
     if (!mounted || _saved) return;
     final ids = cached?.getStringList(_key!) ?? const <String>[];
+    if (local && cached != null) {
+      _references = FirstRunStore.cards(
+        cached,
+        _key!.substring('local.taste.'.length),
+      );
+    }
     state = (
       loved: {
         for (final id in ids)
@@ -172,7 +183,9 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
           if (id.startsWith('-')) id.substring(1),
       },
     );
-    if (local) return;
+    if (local && state!.loved.every(_references.containsKey)) {
+      return;
+    }
     final result = await loadSelection();
     final taste = result.valueOrNull;
     // Un profil modifié sur un autre appareil remplace le cache, sauf si
@@ -191,6 +204,7 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
   }
 
   Future<void> updateTaste(TasteSelection selection) async {
+    _references = {for (final c in selection.loved) c.id: c};
     _saved = true;
     _selection = selection;
     _received = DateTime.now();
@@ -291,6 +305,7 @@ final forYouProvider = Provider.autoDispose<HomeSection>((ref) {
   final watching = ref.watch(continueWatchingProvider).valueOrNull ?? const [];
   final known = {...taste.loved, for (final item in watching) item.animeId};
   final preferred = {
+    ...ref.read(heroTasteProvider.notifier).genresFor(taste.loved),
     for (final card in items)
       if (known.contains(card.id)) ...genreKeys(card.genres),
   };
@@ -326,6 +341,9 @@ List<AnimeCard> _heroItems(Ref ref, {required bool posters}) {
     sections,
     posters: posters,
     loved: taste.loved,
+    preferredGenres: ref
+        .read(heroTasteProvider.notifier)
+        .genresFor(taste.loved),
     disliked: taste.disliked,
     watching: {for (final item in watching) item.animeId},
   );
@@ -337,6 +355,7 @@ List<AnimeCard> _heroItems(Ref ref, {required bool posters}) {
 List<AnimeCard> rankHeroItems(
   List<HomeSection> sections, {
   bool posters = false,
+  Set<String> preferredGenres = const {},
   required Set<String> loved,
   required Set<String> disliked,
   required Set<String> watching,
@@ -351,14 +370,21 @@ List<AnimeCard> rankHeroItems(
     for (final (rank, card) in suggestions.indexed)
       card.id: (4 - rank * .25).clamp(1.0, 4.0),
   };
-  double boost(String id) => loved.contains(id)
+  double boost(AnimeCard card) => loved.contains(card.id)
       ? 4
-      : watching.contains(id)
+      : watching.contains(card.id)
       ? 3
-      : affinity[id] ?? 0;
+      : affinity[card.id] ??
+            (preferredGenres.isEmpty
+                ? 0
+                : genreKeys(card.genres)
+                          .intersection(preferredGenres)
+                          .length
+                          .clamp(0, 3) *
+                      1.25);
   final ranked = top.indexed.toList()
     ..sort((a, b) {
-      final order = (a.$1 - boost(a.$2.id)).compareTo(b.$1 - boost(b.$2.id));
+      final order = (a.$1 - boost(a.$2)).compareTo(b.$1 - boost(b.$2));
       return order != 0 ? order : a.$1.compareTo(b.$1);
     });
   final ordered = [

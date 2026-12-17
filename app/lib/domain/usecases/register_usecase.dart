@@ -9,8 +9,14 @@ class RegisterUseCase {
   Future<Result<(User, AuthTokens, bool needsOnboarding), AppFailure>> call(
     String email,
     String password,
-    String? displayName,
-  ) {
-    return _repository.register(email, password, displayName);
+    String? displayName, {
+    bool useGuestChoices = false,
+  }) {
+    return _repository.register(
+      email,
+      password,
+      displayName,
+      useGuestChoices: useGuestChoices,
+    );
   }
 }

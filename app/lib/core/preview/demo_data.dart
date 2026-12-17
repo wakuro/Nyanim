@@ -606,8 +606,9 @@ class DemoAuthRepository implements AuthRepository {
   Future<Result<(User, AuthTokens, bool), AppFailure>> register(
     String email,
     String password,
-    String? displayName,
-  ) async => const Result.ok((_user, _tokens, false));
+    String? displayName, {
+    bool useGuestChoices = false,
+  }) async => const Result.ok((_user, _tokens, false));
 
   @override
   Future<Result<Unit, AppFailure>> logout() async =>

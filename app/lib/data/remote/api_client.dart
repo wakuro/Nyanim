@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/config/app_config.dart';
 
@@ -14,7 +17,7 @@ class AccountSession {
     required this.userId,
     required this.deviceId,
     required this.databaseFile,
-    required this.needsOnboarding,
+    required this._needsOnboarding,
     required this._accessToken,
     required this._refreshToken,
   });
@@ -22,7 +25,8 @@ class AccountSession {
   final String userId;
   final String deviceId;
   final String databaseFile;
-  final bool needsOnboarding;
+  bool _needsOnboarding;
+  bool get needsOnboarding => _needsOnboarding;
   final _cancelToken = CancelToken();
   final _requestTokens = <CancelToken>{};
   String _accessToken;
@@ -57,6 +61,20 @@ class TokenStorage {
   bool _disposed = false;
 
   String get _key => 'anima.session.$_serverKey';
+
+  late final Future<String> installation = _installation();
+  Future<String> _installation() async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'installation.$_serverKey';
+    final saved = prefs.getString(key);
+    if (saved != null) return saved;
+    final random = Random.secure();
+    final id = base64UrlEncode(List.generate(24, (_) => random.nextInt(256)));
+    if (!await prefs.setString(key, id)) {
+      throw StateError('Installation non enregistrée');
+    }
+    return id;
+  }
 
   Future<AccountSession?> get session async {
     await _restored;
@@ -109,6 +127,7 @@ class TokenStorage {
         deviceId: data['device_id'] as String,
         accessToken: data['access_token'] as String,
         refreshToken: data['refresh_token'] as String,
+        needsOnboarding: data['needs_onboarding'] == true,
       );
     } on Exception {
       // Un trousseau indisponible laisse l'écran de connexion accessible.
@@ -134,6 +153,7 @@ class TokenStorage {
         'device_id': session.deviceId,
         'access_token': access,
         'refresh_token': refresh,
+        'needs_onboarding': session.needsOnboarding,
       }),
     );
   }
@@ -168,6 +188,19 @@ class TokenStorage {
     if (_disposed) return false;
     _replace(next);
     return true;
+  });
+
+  Future<void> finishOnboarding(AccountSession expected) => _write(() async {
+    if (!identical(_session, expected) || expected.isClosed) {
+      throw StateError('Session fermée');
+    }
+    expected._needsOnboarding = false;
+    try {
+      await _persist(expected, expected._accessToken, expected._refreshToken);
+    } catch (_) {
+      expected._needsOnboarding = true;
+      rethrow;
+    }
   });
 
   Future<bool> rotate({
@@ -237,6 +270,17 @@ class ApiClient {
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
+          if (options.path == '/api/auth/login' ||
+              options.path == '/api/auth/register') {
+            try {
+              options.headers['X-Device-Install-Id'] =
+                  await _tokenStorage.installation;
+              options.headers['X-Device-Platform'] = Platform.operatingSystem;
+            } catch (e) {
+              handler.reject(DioException(requestOptions: options, error: e));
+              return;
+            }
+          }
           final session = _session;
           if (session != null) {
             if (session.isClosed) {

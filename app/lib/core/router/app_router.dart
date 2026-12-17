@@ -5,13 +5,14 @@ import 'package:go_router/go_router.dart';
 import '../../domain/entities/anime.dart';
 import '../../domain/repositories/catalog_repository.dart';
 import '../../features/auth/login_screen.dart';
+import '../../features/auth/account_gateway.dart';
 import '../../features/auth/register_screen.dart';
 import '../../features/browse/browse_screen.dart';
 import '../../features/catalog/catalog_screen.dart';
 import '../../features/home/home_screen.dart';
 import '../../features/library/library_screen.dart';
 import '../../features/profile/profile_screen.dart';
-import '../../features/onboarding/onboarding_screens.dart';
+import '../../features/onboarding/first_run.dart';
 import '../../features/player/player_screen.dart';
 import '../../features/settings/advanced/advanced_settings_screen.dart';
 import '../../features/settings/settings_screen.dart';
@@ -26,8 +27,10 @@ final routerProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier(ref.read(needsOnboardingProvider));
   ref.listen(needsOnboardingProvider, (_, next) => refresh.value = next);
 
+  final entry = ref.watch(entryRouteProvider);
   final router = GoRouter(
-    initialLocation: '/home',
+    initialLocation: entry.route,
+    initialExtra: entry.origin,
     refreshListenable: refresh,
     redirect: (context, state) => resolveAuthRedirect(
       isAuthenticated: authState,
@@ -37,28 +40,27 @@ final routerProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(
         path: '/auth/login',
-        builder: (context, state) => const LoginScreen(),
+        builder: (context, state) =>
+            const AccountGateway(register: false, child: LoginScreen()),
       ),
       GoRoute(
         path: '/auth/register',
-        builder: (context, state) => const RegisterScreen(),
+        builder: (context, state) => AccountGateway(
+          register: true,
+          child: RegisterScreen(
+            fromWelcome: state.extra == RegistrationOrigin.welcome,
+          ),
+        ),
       ),
       GoRoute(
         path: '/onboarding/language',
-        builder: (context, state) => const OnboardingLanguageScreen(),
+        builder: (context, state) => const FirstRunScreen(),
       ),
-      GoRoute(
-        path: '/onboarding/quality',
-        builder: (context, state) => const OnboardingQualityScreen(),
-      ),
-      GoRoute(
-        path: '/onboarding/data-saver',
-        builder: (context, state) => const OnboardingDataSaverScreen(),
-      ),
-      GoRoute(
-        path: '/onboarding/taste',
-        builder: (context, state) => const OnboardingTasteScreen(),
-      ),
+      for (final legacy in ['quality', 'data-saver', 'taste'])
+        GoRoute(
+          path: '/onboarding/$legacy',
+          redirect: (_, _) => '/onboarding/language',
+        ),
 
       // Le lecteur est **hors** de la coquille : la barre de navigation n'a
       // rien à faire au-dessus d'une vidéo en plein écran.
@@ -197,7 +199,15 @@ String? resolveAuthRedirect({
   final atAuthGate = location == '/auth/login' || location == '/auth/register';
   final atOnboarding = location.startsWith('/onboarding');
 
-  if (!isAuthenticated) return atOnboarding ? '/home' : null;
+  if (!isAuthenticated) {
+    if (needsOnboarding) {
+      return atAuthGate || location == '/onboarding/language'
+          ? null
+          : '/onboarding/language';
+    }
+    return atOnboarding ? '/home' : null;
+  }
+  if (!needsOnboarding && atOnboarding) return '/home';
   if (atAuthGate) return needsOnboarding ? '/onboarding/language' : '/home';
   if (needsOnboarding && !atOnboarding) return '/onboarding/language';
   return null;

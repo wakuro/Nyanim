@@ -1839,7 +1839,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PreferencesOut"
+                  "$ref": "#/components/schemas/OnboardingStatus"
                 }
               }
             }
@@ -6044,12 +6044,104 @@
             "type": "boolean",
             "title": "Data Saver",
             "default": false
+          },
+          "initial_likes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "pattern": "^(?:(?:anilist|tmdb:(?:tv|movie)):[1-9][0-9]*|legacy:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|(?:api:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"
+                },
+                "type": "array",
+                "maxItems": 5,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Likes"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "OnboardingRequest",
         "description": "Les trois seules questions posées à la première connexion.\n\nVolontairement minimal : chaque écran supplémentaire fait abandonner des\nutilisateurs, et tous ces réglages restent modifiables ensuite. En\nl'absence de réponse, les valeurs par défaut sont 1080p VOSTFR."
+      },
+      "OnboardingStatus": {
+        "properties": {
+          "preferred_langs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preferred Langs"
+          },
+          "preferred_resolutions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preferred Resolutions"
+          },
+          "preferred_codecs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preferred Codecs"
+          },
+          "max_file_size_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max File Size Mb"
+          },
+          "min_seeders": {
+            "type": "integer",
+            "title": "Min Seeders"
+          },
+          "data_saver": {
+            "type": "boolean",
+            "title": "Data Saver"
+          },
+          "prefer_multi_audio": {
+            "type": "boolean",
+            "title": "Prefer Multi Audio"
+          },
+          "onboarding_completed": {
+            "type": "boolean",
+            "title": "Onboarding Completed"
+          },
+          "initial_likes": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^(?:(?:anilist|tmdb:(?:tv|movie)):[1-9][0-9]*|legacy:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|(?:api:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"
+            },
+            "type": "array",
+            "title": "Initial Likes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "preferred_langs",
+          "preferred_resolutions",
+          "preferred_codecs",
+          "max_file_size_mb",
+          "min_seeders",
+          "data_saver",
+          "prefer_multi_audio",
+          "onboarding_completed",
+          "initial_likes"
+        ],
+        "title": "OnboardingStatus"
       },
       "PendingMatchOut": {
         "properties": {

@@ -100,11 +100,17 @@ class RegisterController extends StateNotifier<RegisterState> {
   Future<void> submit(
     String email,
     String password,
-    String? displayName,
-  ) async {
+    String? displayName, {
+    bool useGuestChoices = false,
+  }) async {
     if (state is RegisterInProgress || state is RegisterSuccess) return;
     state = const RegisterInProgress();
-    final result = await _useCase(email, password, displayName);
+    final result = await _useCase(
+      email,
+      password,
+      displayName,
+      useGuestChoices: useGuestChoices,
+    );
     // Le formulaire peut être démonté pendant l'appel réseau : écrire l'état
     // d'un notifier déjà disposé lève.
     if (!mounted) return;

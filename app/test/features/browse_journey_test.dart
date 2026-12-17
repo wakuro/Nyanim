@@ -1,10 +1,16 @@
 import 'dart:async';
 
+import 'package:anima/core/di/providers.dart';
+import 'package:anima/core/result.dart';
 import 'package:anima/core/theme/app_theme.dart';
+import 'package:anima/data/sources/local_catalog.dart';
 import 'package:anima/domain/entities/anime.dart';
+import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/browse/browse_screen.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
+import 'package:anima/features/catalog/menus/anime_menu.dart';
 import 'package:anima/features/home/home_controller.dart';
+import 'package:anima/shared/widgets/clay/clay_progress.dart';
 import 'package:anima/shared/widgets/media/poster_card.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
 import 'package:anima/shared/widgets/nyanim_state.dart';
@@ -14,6 +20,40 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:mocktail/mocktail.dart';
+
+class _Catalog extends Mock implements CatalogRepository {}
+
+class _Viewing extends Mock implements Viewing {}
+
+Stream<Map<String, AnimeCard>> _illustrated() => Stream.value({
+  'a': const AnimeCard(
+    id: 'a',
+    canonicalTitle: 'Voyage',
+    kind: 'tv',
+    status: 'finished',
+    genres: ['Adventure'],
+    bannerImageUrl: 'demo://voyage',
+    averageScore: 9,
+  ),
+  'b': _second,
+  'c': const AnimeCard(
+    id: 'c',
+    canonicalTitle: 'Pluie',
+    kind: 'film',
+    status: 'finished',
+    genres: ['Aventure', 'Action'],
+    coverImageUrl: 'demo://pluie',
+  ),
+  'd': const AnimeCard(
+    id: 'd',
+    canonicalTitle: 'Vent',
+    kind: 'tv',
+    status: 'finished',
+    genres: ['Action'],
+    coverImageUrl: 'demo://vent',
+  ),
+});
 
 const _genre = 'Action & aventure';
 const _first = AnimeCard(
@@ -37,8 +77,12 @@ Future<GoRouter> _open(
   Stream<Map<String, AnimeCard>> Function()? index,
   Future<void> Function()? refresh,
   bool narrow = false,
+  Size? size,
+  CatalogRepository? catalog,
+  Map<String, Viewing> progress = const {},
 }) async {
-  t.view.physicalSize = narrow ? const Size(320, 640) : const Size(1280, 960);
+  t.view.physicalSize =
+      size ?? (narrow ? const Size(320, 640) : const Size(1280, 960));
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   final router = GoRouter(
@@ -63,6 +107,10 @@ Future<GoRouter> _open(
   await t.pumpWidget(
     ProviderScope(
       overrides: [
+        if (catalog != null)
+          catalogRepositoryProvider.overrideWithValue(catalog),
+        menuStatesProvider.overrideWith((_) => Stream.value({})),
+        viewingProvider.overrideWith((_) => Stream.value(progress)),
         browseIndexProvider.overrideWith(
           (_) => index?.call() ?? Stream.value({'a': _first, 'b': _second}),
         ),
@@ -73,7 +121,7 @@ Future<GoRouter> _open(
         continueWatchingProvider.overrideWith((_) => Stream.value([])),
       ],
       child: MaterialApp.router(
-        theme: AppTheme.dark(),
+        theme: narrow ? AppTheme.light() : AppTheme.dark(),
         routerConfig: router,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
@@ -88,6 +136,94 @@ Future<GoRouter> _open(
 }
 
 void main() {
+  testWidgets('la rangée conserve la progression et le menu par appui long', (
+    t,
+  ) async {
+    final viewing = _Viewing();
+    when(() => viewing.fraction(_second)).thenReturn(.45);
+    await _open(
+      t,
+      size: const Size(390, 844),
+      index: _illustrated,
+      progress: {'b': viewing},
+    );
+    expect(t.widget<ClayProgressBar>(find.byType(ClayProgressBar)).value, .45);
+    await t.longPress(find.text('Lune'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Ouvrir la fiche'));
+    await t.pumpAndSettle();
+    expect(find.text('Fiche b'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Explorer : Voir tout, formats et genres filtrent la grille du profil',
+    (t) async {
+      final router = await _open(
+        t,
+        size: const Size(390, 844),
+        index: _illustrated,
+      );
+      expect(t.getTopLeft(find.text('Explorer')).dy, lessThan(24));
+      expect(find.text('Films d’animation'), findsOneWidget);
+      expect(find.text('Action'), findsOneWidget);
+      expect(find.byType(PosterCard), findsNothing);
+      await t.tap(find.text('Voir tout').first);
+      await t.pumpAndSettle();
+      expect(find.byType(PosterCard), findsNWidgets(2));
+      expect(find.text('Lune'), findsOneWidget);
+      await t.tap(find.text('Genres'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Aventure'));
+      await t.pumpAndSettle();
+      expect(router.state.uri.queryParameters['g'], 'Aventure');
+      expect(find.byType(PosterCard), findsOneWidget);
+      expect(find.text('Pluie'), findsOneWidget);
+      await t.tap(find.text('Tout'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Aventure'));
+      await t.pumpAndSettle();
+      expect(find.byType(PosterCard), findsNWidgets(2));
+      await t.tap(find.text('Voyage'));
+      await t.pumpAndSettle();
+      expect(find.text('Fiche a'), findsOneWidget);
+    },
+  );
+
+  testWidgets('en paysage la recherche ouvre une fiche depuis l’index', (
+    t,
+  ) async {
+    final catalog = _Catalog();
+    when(() => catalog.search('Lune'))
+        .thenAnswer((_) async => const Result.ok([]));
+    when(() => catalog.searchEverywhere('Lune'))
+        .thenAnswer((_) async => const Result.ok([]));
+    await _open(
+      t,
+      size: const Size(844, 390),
+      catalog: catalog,
+      index: _illustrated,
+    );
+    await t.tap(find.text('Rechercher une œuvre'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), 'Lune');
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(InkWell, 'Lune').hitTestable());
+    await t.pumpAndSettle();
+    expect(find.text('Fiche b'), findsOneWidget);
+  });
+
+  testWidgets('filtres accessibles en Brume à 200 %', (t) async {
+    await _open(t, narrow: true, index: _illustrated);
+    await t.tap(find.byTooltip('Filtres'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Séries').last);
+    await t.pumpAndSettle();
+    expect(find.text('Voir tout'), findsNothing);
+    expect(find.byKey(const ValueKey('a')), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('attend le cache puis relit un index en panne', (t) async {
     final cache = StreamController<Map<String, AnimeCard>>();
     addTearDown(cache.close);

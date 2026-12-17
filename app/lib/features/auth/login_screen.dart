@@ -18,7 +18,8 @@ class LoginScreen extends ConsumerWidget {
       success: state is LoginSuccess,
       failure: state is LoginFailed ? state.failure : null,
       onChanged: controller.clearError,
-      onSubmit: (email, password, _) => controller.submit(email, password),
+      onSubmit: (email, password, _, {required useGuestChoices}) =>
+          controller.submit(email, password),
       onSwitch: () => GoRouter.of(context).go('/auth/register'),
     );
   }

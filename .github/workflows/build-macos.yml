@@ -104,6 +104,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$BUILD_NUMBER"
           helper="$bundle/Contents/Helpers/nyanim-node-arm64"
+          for asset in assets/welcome/*.webp; do
+            test -s "$bundle/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/$asset"
+          done
           streamer="$bundle/Contents/Resources/nyanim-streamer/arm64"
           for binary in "$bundle/Contents/MacOS/Nyanim" "$bundle/Contents/Frameworks/App.framework/App" \
               "$helper" "$streamer/node_modules/node-datachannel/build/Release/node_datachannel.node"; do

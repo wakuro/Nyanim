@@ -36,6 +36,17 @@ class AppConfig {
   final String apiBaseUrl;
   final AppEnvironment environment;
 
+  bool get hasAccountServer {
+    final uri = Uri.tryParse(apiBaseUrl);
+    return uri != null &&
+        uri.host.isNotEmpty &&
+        !uri.host.endsWith('.invalid') &&
+        (uri.scheme == 'https' || uri.scheme == 'http');
+  }
+
+  AppConfig withServer(String url) =>
+      AppConfig(apiBaseUrl: url, environment: environment, demo: demo);
+
   /// Mode maquette : catalogue en mémoire, authentification factice, aucune
   /// connexion temps réel. Jamais activé dans une compilation de production.
   final bool demo;

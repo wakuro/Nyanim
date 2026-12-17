@@ -17,6 +17,7 @@ import '../../shared/widgets/nyanim_state.dart';
 import '../../shared/widgets/media/poster_card.dart';
 import '../../shared/widgets/media/smart_image.dart';
 import '../../shared/widgets/media/artwork_scope.dart';
+import '../../shared/widgets/menu/context_menu.dart';
 import '../../shared/widgets/spatial/spatial_stage.dart';
 import '../home/home_controller.dart' show heroTasteProvider;
 import '../home/widgets/home_rail.dart';
@@ -30,6 +31,8 @@ import 'widgets/episode_tile.dart';
 import 'widgets/library_action.dart';
 
 part 'film_details.dart';
+part 'portrait_header.dart';
+part 'episode_rail.dart';
 
 /// La fiche d'une œuvre. **Un écran, pas deux.**
 ///
@@ -66,6 +69,7 @@ const _hydrationAttempts = 15;
 class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   int? _season;
   int? _range;
+  bool _detailedEpisodes = false;
   Timer? _hydrationTimer;
   Timer? _scrollTimer;
   int? _visibleEpisode;
@@ -105,12 +109,28 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
     ref.invalidate(animeDetailProvider(widget.animeId));
   }
 
+  // La grille et le rail signalent le premier épisode visible, pas celui
+  // que Flutter vient de construire en avance dans le cache de défilement.
+  void _trackEpisode(Episode episode) {
+    final target = episode.frenchSummary == null ? episode.episodeNumber : null;
+    if (target == _pendingEpisode) return;
+    _scrollTimer?.cancel();
+    _pendingEpisode = target;
+    if (target == null || target == _visibleEpisode || target == 1) return;
+    _scrollTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => _visibleEpisode = target);
+    });
+  }
+
   @override
   Widget build(BuildContext context) => EscapeBack(child: _body(context));
 
   Widget _body(BuildContext context) {
     final p = context.palette;
-    final gutter = _gutter(context);
+    final portrait =
+        AppShell.isPhone(context) &&
+        MediaQuery.orientationOf(context) == Orientation.portrait;
+    final gutter = portrait ? _portraitGutter : _gutter(context);
     final result = ref.watch(animeDetailProvider(widget.animeId));
     final storedCard = ref
         .watch(cachedCardProvider(widget.animeId))
@@ -178,7 +198,9 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
       return ListView(
         padding: EdgeInsets.fromLTRB(
           gutter,
-          AppShell.topInset,
+          portrait
+              ? MediaQuery.paddingOf(context).top + Space.xs
+              : AppShell.topInset,
           gutter,
           Space.xl,
         ),
@@ -200,8 +222,17 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
         : detail?.coverImageUrl ?? cached?.coverImageUrl;
     final tone = animeTone(p, detail?.colorHex ?? cached?.colorHex);
 
-    final seasons = detail?.seasons ?? const <AnimeSeasonInfo>[];
     final allEpisodes = detail?.episodes ?? const <Episode>[];
+    final seasons = [...?detail?.seasons];
+    if (portrait) {
+      // Une fiche hors ligne peut avoir les épisodes sans l'index TMDB.
+      final known = seasons.map((s) => s.seasonNumber).toSet();
+      for (final episode in allEpisodes) {
+        if (known.add(episode.seasonNumber)) {
+          seasons.add(AnimeSeasonInfo(seasonNumber: episode.seasonNumber));
+        }
+      }
+    }
 
     final activeSeason =
         selectedSeason ??
@@ -270,9 +301,9 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                     (end == null || e.episodeNumber < end),
               )
               .toList();
-    final resume = _range == null
-        ? overallResume
-        : _nextEpisode(episodes, progress);
+    final resume = _range != null || (portrait && _season != null)
+        ? _nextEpisode(episodes, progress)
+        : overallResume;
     final prepare =
         detail != null &&
         !widget.autoplay &&
@@ -301,41 +332,99 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
         context.go('/player/${resume.id}?animeId=${widget.animeId}');
       });
     }
+    final header = _Header(
+      portrait: portrait,
+      continuous: ranges.isNotEmpty,
+      film: isMovie,
+      prepare: prepare,
+      animeId: widget.animeId,
+      // Le francais d'abord, comme partout ailleurs ; le titre
+      // secondaire garde le romaji, qui reste le nom sous lequel on
+      // reconnait l'oeuvre et sous lequel circulent ses releases.
+      title: cached?.titleFr ?? detail?.titleFr ?? detail?.titleRomaji ?? title,
+      secondaryTitle: (cached?.titleFr ?? detail?.titleFr) == null
+          ? (detail?.titleEnglish ?? detail?.canonicalTitle)
+          : (detail?.titleRomaji ?? detail?.titleEnglish),
+      bannerUrl: banner,
+      coverUrl: cover,
+      tone: tone,
+      detail: detail,
+      fallbackCard: cached,
+      state: state,
+      resume: resume,
+      resumeProgress: resume == null
+          ? null
+          : progress[resume.id]?.progressSeconds,
+    );
+    final rail = portrait && !_detailedEpisodes;
+    final track =
+        widget.animeId.startsWith('anilist:') &&
+        episodes.length > 24 &&
+        fresh != null;
+    Widget tile(int i) {
+      final episode = episodes[i];
+      return EpisodeContextMenu(
+        episode: episode,
+        animeId: widget.animeId,
+        // « Marquer vu jusqu'ici » s'applique à la plage affichée.
+        siblings: episodes,
+        child: Consumer(
+          builder: (context, ref, _) {
+            final provider = warmEpisodeProvider((
+              detail!,
+              episode,
+              episode.id == resume?.id ? 0 : 1,
+            ));
+            var sources = prepare ? ref.watch(provider) : null;
+            if (sources?.isLoading == true) {
+              final cachedCount = ref
+                  .watch(cachedSourceCountProvider((detail.id, episode.id)))
+                  .valueOrNull;
+              if (cachedCount != null) sources = AsyncData(cachedCount);
+            }
+            final player = '/player/${episode.id}?animeId=${widget.animeId}';
+            return EpisodeTile(
+              inRail: rail,
+              sources: sources,
+              onRetry: () {
+                ref.read(sourceQueueProvider).retry(episode.id);
+                ref.invalidate(provider);
+              },
+              episode: episode,
+              progress: progress[episode.id],
+              tone: tone,
+              onPlay: () => context.go(player),
+              onChangeSource: () => context.go('$player&sources=1'),
+            );
+          },
+        ),
+      );
+    }
+
+    final options = ranges.isNotEmpty ? ranges : seasons;
+    final selector = _SeasonSelector(
+      portrait: portrait,
+      seasons: options.isEmpty
+          ? [AnimeSeasonInfo(seasonNumber: activeSeason)]
+          : options,
+      active: first ?? activeSeason,
+      onSelected: (n) => setState(() {
+        _scrollTimer?.cancel();
+        if (ranges.isNotEmpty) {
+          _pendingEpisode = _visibleEpisode = _range = n;
+        } else {
+          _pendingEpisode = _visibleEpisode = null;
+          _season = n;
+        }
+      }),
+    );
     return CustomScrollView(
       // Préparer environ une rangée supplémentaire, avec la même clé de
       // décodage que les vignettes visibles, sans charger toute la série.
       scrollCacheExtent: const ScrollCacheExtent.pixels(480),
       slivers: [
-        SliverToBoxAdapter(
-          child: _Header(
-            continuous: ranges.isNotEmpty,
-            film: isMovie,
-            prepare: prepare,
-            animeId: widget.animeId,
-            // Le francais d'abord, comme partout ailleurs ; le titre
-            // secondaire garde le romaji, qui reste le nom sous lequel on
-            // reconnait l'oeuvre et sous lequel circulent ses releases.
-            title:
-                cached?.titleFr ??
-                detail?.titleFr ??
-                detail?.titleRomaji ??
-                title,
-            secondaryTitle: (cached?.titleFr ?? detail?.titleFr) == null
-                ? (detail?.titleEnglish ?? detail?.canonicalTitle)
-                : (detail?.titleRomaji ?? detail?.titleEnglish),
-            bannerUrl: banner,
-            coverUrl: cover,
-            tone: tone,
-            detail: detail,
-            fallbackCard: cached,
-            state: state,
-            resume: resume,
-            resumeProgress: resume == null
-                ? null
-                : progress[resume.id]?.progressSeconds,
-          ),
-        ),
-        if (links.isNotEmpty)
+        SliverToBoxAdapter(child: header),
+        if (!portrait && links.isNotEmpty)
           SliverToBoxAdapter(child: _RelatedTitles(links, film: isMovie)),
         if (failed && allEpisodes.isEmpty)
           SliverToBoxAdapter(child: retry)
@@ -367,8 +456,16 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
         else if (!isMovie) ...[
           SliverToBoxAdapter(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(gutter, Space.xl, gutter, Space.md),
+              padding: EdgeInsets.fromLTRB(
+                gutter,
+                portrait ? Space.sm : Space.xl,
+                gutter,
+                portrait ? Space.xxs : Space.md,
+              ),
               child: Wrap(
+                alignment: portrait
+                    ? WrapAlignment.spaceBetween
+                    : WrapAlignment.start,
                 spacing: Space.sm,
                 runSpacing: Space.xs,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -376,30 +473,21 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                   // Le sélecteur de saison occupe la place du titre plutôt
                   // qu'une rangée à lui : « Saison 2 » dit déjà qu'on regarde
                   // des épisodes. Une œuvre à saison unique garde le mot.
-                  ranges.isNotEmpty
-                      ? _SeasonSelector(
-                          seasons: ranges,
-                          active: first!,
-                          onSelected: (n) => setState(() {
-                            _scrollTimer?.cancel();
-                            _pendingEpisode = _visibleEpisode = _range = n;
-                          }),
-                        )
-                      : seasons.length > 1
-                      ? _SeasonSelector(
-                          seasons: seasons,
-                          active: activeSeason,
-                          onSelected: (s) => setState(() {
-                            _scrollTimer?.cancel();
-                            _pendingEpisode = _visibleEpisode = null;
-                            _season = s;
-                          }),
-                        )
+                  (portrait && detail != null) ||
+                          ranges.isNotEmpty ||
+                          seasons.length > 1
+                      ? selector
                       : Text(
                           'Épisodes',
                           style: Theme.of(context).textTheme.headlineSmall,
                         ),
-                  if (episodes.isNotEmpty)
+                  if (episodes.isNotEmpty && portrait)
+                    _EpisodeViewButton(
+                      count: episodes.length,
+                      rail: rail,
+                      onPressed: () => setState(() => _detailedEpisodes = rail),
+                    )
+                  else if (episodes.isNotEmpty)
                     Text(
                       ranges.isEmpty
                           ? '${episodes.length} disponible${episodes.length > 1 ? 's' : ''}'
@@ -422,6 +510,21 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                 ),
               ),
             )
+          else if (rail)
+            SliverToBoxAdapter(
+              child: _EpisodeRail(
+                key: ValueKey((
+                  episodes.first.id,
+                  resume?.id,
+                  MediaQuery.sizeOf(context).width,
+                  MediaQuery.textScalerOf(context),
+                )),
+                episodes: episodes,
+                resume: resume,
+                tile: tile,
+                onVisible: track ? _trackEpisode : null,
+              ),
+            )
           else
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: gutter),
@@ -441,83 +544,14 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                       EpisodeTile.extentFor(tileWidth) +
                       EpisodeTile.captionExtent *
                           (scale - 1).clamp(0, double.infinity);
-                  if (widget.animeId.startsWith('anilist:') &&
-                      episodes.length > 24 &&
-                      fresh != null) {
+                  if (track) {
                     final row =
                         (sliverConstraints.scrollOffset / (extent + gap))
                             .floor();
                     final first =
                         episodes[(row * columns).clamp(0, episodes.length - 1)];
-                    final target = first.frenchSummary == null
-                        ? first.episodeNumber
-                        : null;
-                    if (target != _pendingEpisode) {
-                      _scrollTimer?.cancel();
-                      _pendingEpisode = target;
-                      if (target != null &&
-                          target != _visibleEpisode &&
-                          target != 1) {
-                        _scrollTimer = Timer(
-                          const Duration(milliseconds: 250),
-                          () {
-                            if (mounted) {
-                              setState(() => _visibleEpisode = target);
-                            }
-                          },
-                        );
-                      }
-                    }
+                    _trackEpisode(first);
                   }
-
-                  Widget tile(int i) => EpisodeContextMenu(
-                    episode: episodes[i],
-                    animeId: widget.animeId,
-                    // La saison affichée, pas toute l'œuvre : « marquer
-                    // vu jusqu'ici » porte sur ce qu'on a sous les yeux.
-                    siblings: episodes,
-                    child: Consumer(
-                      builder: (context, ref, _) {
-                        final episode = episodes[i];
-                        final provider = warmEpisodeProvider((
-                          detail,
-                          episode,
-                          episode.id == resume?.id ? 0 : 1,
-                        ));
-                        var sources = prepare ? ref.watch(provider) : null;
-                        if (sources?.isLoading == true) {
-                          final cachedCount = ref
-                              .watch(
-                                cachedSourceCountProvider((
-                                  detail.id,
-                                  episode.id,
-                                )),
-                              )
-                              .valueOrNull;
-                          if (cachedCount != null) {
-                            sources = AsyncData(cachedCount);
-                          }
-                        }
-                        return EpisodeTile(
-                          sources: sources,
-                          onRetry: () {
-                            ref.read(sourceQueueProvider).retry(episode.id);
-                            ref.invalidate(provider);
-                          },
-                          episode: episodes[i],
-                          progress: progress[episodes[i].id],
-                          tone: tone,
-                          onPlay: () => context.go(
-                            '/player/${episodes[i].id}?animeId=${widget.animeId}',
-                          ),
-                          onChangeSource: () => context.go(
-                            '/player/${episodes[i].id}'
-                            '?animeId=${widget.animeId}&sources=1',
-                          ),
-                        );
-                      },
-                    ),
-                  );
                   if (columns == 1) {
                     return SliverList.separated(
                       itemCount: episodes.length,
@@ -540,9 +574,18 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
             ),
         ],
         if (failed && allEpisodes.isNotEmpty) SliverToBoxAdapter(child: retry),
+        if (portrait) SliverToBoxAdapter(child: header.additionalInfo(context)),
+        if (portrait && links.isNotEmpty)
+          SliverToBoxAdapter(child: _RelatedTitles(links, film: isMovie)),
         if (isMovie && detail != null && !widget.autoplay)
           SliverToBoxAdapter(child: _SimilarFilms(detail, links)),
-        const SliverToBoxAdapter(child: SizedBox(height: Space.xxxl)),
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height:
+                Space.xxxl +
+                (portrait ? MediaQuery.paddingOf(context).bottom : 0),
+          ),
+        ),
       ],
     );
   }
@@ -668,12 +711,14 @@ int defaultSeason({
 /// nommé.
 class _SeasonSelector extends StatelessWidget {
   const _SeasonSelector({
+    required this.portrait,
     required this.seasons,
     required this.active,
     required this.onSelected,
   });
 
   final List<AnimeSeasonInfo> seasons;
+  final bool portrait;
   final int active;
   final void Function(int seasonNumber) onSelected;
 
@@ -684,8 +729,17 @@ class _SeasonSelector extends StatelessWidget {
       (s) => s.seasonNumber == active,
       orElse: () => seasons.first,
     );
+    final title = Text(
+      current.displayTitle,
+      style: Theme.of(context).textTheme.headlineSmall
+          ?.copyWith(fontWeight: FontWeight.w700),
+    );
+    if (portrait && seasons.length == 1) {
+      return Semantics(header: true, child: title);
+    }
 
     return MenuAnchor(
+      crossAxisUnconstrained: !portrait,
       style: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(p.surfaceHigh),
         surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
@@ -725,19 +779,36 @@ class _SeasonSelector extends StatelessWidget {
             ),
           ),
       ],
-      builder: (context, controller, _) => ClayButton(
-        label: current.displayTitle,
-        wrapLabel: true,
-        icon: Icons.expand_more_rounded,
-        onPressed: () =>
-            controller.isOpen ? controller.close() : controller.open(),
-      ),
+      builder: (context, controller, _) => portrait
+          ? TextButton(
+              onPressed: () =>
+                  controller.isOpen ? controller.close() : controller.open(),
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.zero,
+                foregroundColor: p.textHigh,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(child: title),
+                  const Icon(Icons.expand_more_rounded, size: 22),
+                ],
+              ),
+            )
+          : ClayButton(
+              label: current.displayTitle,
+              wrapLabel: true,
+              icon: Icons.expand_more_rounded,
+              onPressed: () =>
+                  controller.isOpen ? controller.close() : controller.open(),
+            ),
     );
   }
 }
 
 class _Header extends ConsumerWidget {
   const _Header({
+    required this.portrait,
     required this.continuous,
     required this.film,
     required this.prepare,
@@ -755,6 +826,7 @@ class _Header extends ConsumerWidget {
   });
 
   final String animeId;
+  final bool portrait;
   final String title;
   final String? secondaryTitle;
   final String? bannerUrl;
@@ -769,8 +841,45 @@ class _Header extends ConsumerWidget {
   final Episode? resume;
   final int? resumeProgress;
 
+  List<String> get genres {
+    final raw = detail?.genres ?? fallbackCard?.genres ?? const <String>[];
+    return film ? _distinctLabels(raw) : raw;
+  }
+
+  List<String> get titles => _distinctLabels([
+    title,
+    secondaryTitle,
+    if (film) detail?.titleNative ?? fallbackCard?.titleNative,
+  ]);
+
+  Widget _genreLinks(BuildContext context) => Wrap(
+    spacing: Space.xs,
+    runSpacing: Space.xs,
+    children: [
+      for (final genre in genres.take(6))
+        ClayChip(
+          label: portrait ? genreLabel(genre) : genre,
+          onTap: () => context.go(
+            Uri(path: '/browse', queryParameters: {'g': genre}).toString(),
+          ),
+        ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final logo = ArtworkScope.url(
+      context,
+      fallbackCard != null && publicWork(fallbackCard!.id)
+          ? fallbackCard!.logoImageUrl
+          : detail?.logoImageUrl ?? fallbackCard?.logoImageUrl,
+    );
+    final synopsis = publicWork(animeId)
+        ? fallbackCard?.synopsis ?? detail?.synopsis
+        : detail?.synopsis ?? fallbackCard?.synopsis;
+    if (portrait) {
+      return _PortraitHeader(header: this, logo: logo, synopsis: synopsis);
+    }
     final p = context.palette;
     final theme = Theme.of(context);
     final size = MediaQuery.sizeOf(context);
@@ -798,11 +907,7 @@ class _Header extends ConsumerWidget {
       resume: resume,
       resumeProgress: resumeProgress,
     );
-    final titles = _distinctLabels([
-      title,
-      secondaryTitle,
-      if (film) detail?.titleNative ?? fallbackCard?.titleNative,
-    ]);
+    final titles = this.titles;
     final heading = Semantics(
       header: true,
       child: Text(
@@ -814,18 +919,6 @@ class _Header extends ConsumerWidget {
             : theme.textTheme.displayMedium,
       ),
     );
-    final logo = ArtworkScope.url(
-      context,
-      fallbackCard != null && publicWork(fallbackCard!.id)
-          ? fallbackCard!.logoImageUrl
-          : detail?.logoImageUrl ?? fallbackCard?.logoImageUrl,
-    );
-    final rawGenres =
-        detail?.genres ?? fallbackCard?.genres ?? const <String>[];
-    final genres = film ? _distinctLabels(rawGenres) : rawGenres;
-    final synopsis = publicWork(animeId)
-        ? fallbackCard?.synopsis ?? detail?.synopsis
-        : detail?.synopsis ?? fallbackCard?.synopsis;
     final tagline = detail?.tagline?.trim();
     final information = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -893,22 +986,7 @@ class _Header extends ConsumerWidget {
         ],
         if (genres.isNotEmpty) ...[
           const SizedBox(height: Space.md),
-          Wrap(
-            spacing: Space.xs,
-            runSpacing: Space.xs,
-            children: [
-              for (final genre in genres.take(6))
-                ClayChip(
-                  label: genre,
-                  onTap: () => context.go(
-                    Uri(
-                      path: '/browse',
-                      queryParameters: {'g': genre},
-                    ).toString(),
-                  ),
-                ),
-            ],
-          ),
+          _genreLinks(context),
         ],
         if (film && detail != null) _FilmCredits(detail!),
       ],
@@ -1163,9 +1241,10 @@ class _MetaRow extends StatelessWidget {
 /// les boutons d'action hors du premier écran, et c'est eux qu'on vient
 /// chercher.
 class _Synopsis extends StatefulWidget {
-  const _Synopsis({required this.text});
+  const _Synopsis({required this.text, this.portrait = false});
 
   final String text;
+  final bool portrait;
 
   @override
   State<_Synopsis> createState() => _SynopsisState();
@@ -1176,12 +1255,16 @@ class _SynopsisState extends State<_Synopsis> {
 
   @override
   Widget build(BuildContext context) {
-    final style = Theme.of(context).textTheme.bodyLarge;
+    final style = Theme.of(context).textTheme.bodyLarge?.copyWith(
+      fontSize: widget.portrait ? 15 : null,
+      height: widget.portrait ? 1.48 : null,
+    );
+    final lines = widget.portrait ? 2 : 3;
     return LayoutBuilder(
       builder: (context, constraints) {
         final measure = TextPainter(
           text: TextSpan(text: widget.text, style: style),
-          maxLines: 3,
+          maxLines: lines,
           textDirection: Directionality.of(context),
           textScaler: MediaQuery.textScalerOf(context),
         )..layout(maxWidth: constraints.maxWidth);
@@ -1189,10 +1272,39 @@ class _SynopsisState extends State<_Synopsis> {
         measure.dispose();
         final content = Text(
           widget.text,
-          maxLines: _expanded ? null : 3,
+          maxLines: _expanded ? null : lines,
           overflow: _expanded ? null : TextOverflow.ellipsis,
           style: style,
         );
+        void toggle() => setState(() => _expanded = !_expanded);
+        if (widget.portrait &&
+            truncated &&
+            !_expanded &&
+            MediaQuery.textScalerOf(context).scale(15) < 20) {
+          return InkWell(
+            onTap: toggle,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                minHeight: kMinInteractiveDimension,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(child: content),
+                  const SizedBox(width: Space.xxs),
+                  Text(
+                    'Suite',
+                    semanticsLabel: 'Lire la suite',
+                    style: style?.copyWith(
+                      color: context.palette.galleryAccent,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1207,7 +1319,7 @@ class _SynopsisState extends State<_Synopsis> {
               ),
             if (truncated)
               TextButton(
-                onPressed: () => setState(() => _expanded = !_expanded),
+                onPressed: toggle,
                 child: Text(_expanded ? 'Réduire' : 'Lire la suite'),
               ),
           ],

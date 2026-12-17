@@ -82,10 +82,12 @@ class _LibraryTile extends ConsumerStatefulWidget {
     super.key,
     required this.card,
     this.state,
+    this.railCaption,
     required this.onAction,
   });
   final AnimeCard? card;
   final UserAnimeState? state;
+  final String? railCaption;
   final VoidCallback onAction;
 
   @override
@@ -107,6 +109,7 @@ class _LibraryTileState extends ConsumerState<_LibraryTile> {
       ref.watch(cardArtworkProvider(id));
     }
     final title = widget.card?.displayTitle ?? 'Œuvre suivie';
+    final rail = widget.railCaption != null;
     final seen = state?.episodesWatched ?? 0;
     final total = widget.card?.episodeCount ?? 0;
     final favorite = state?.isFavorite ?? false;
@@ -120,8 +123,10 @@ class _LibraryTileState extends ConsumerState<_LibraryTile> {
         favorite ||
         _hovered ||
         _focused ||
-        MediaQuery.sizeOf(context).width < 700 ||
-        !WidgetsBinding.instance.mouseTracker.mouseIsConnected;
+        !rail &&
+            (AppShell.isPhone(context) ||
+                MediaQuery.sizeOf(context).width < 700 ||
+                !WidgetsBinding.instance.mouseTracker.mouseIsConnected);
     void open() => context.push('/catalog/$id', extra: widget.card);
     final tile = MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -133,6 +138,7 @@ class _LibraryTileState extends ConsumerState<_LibraryTile> {
           fit: StackFit.expand,
           children: [
             ClayTappable(
+              semanticLabel: rail ? title : null,
               hoverLift: 0,
               onTap: open,
               builder: (context, hovered, pressed) => Column(
@@ -160,7 +166,23 @@ class _LibraryTileState extends ConsumerState<_LibraryTile> {
                               onRetry: () => setState(() => _attempt++),
                             ),
                           ),
-                          if (seen > 0 &&
+                          if (rail &&
+                              widget.railCaption != title &&
+                              widget.card?.coverImageUrl?.isNotEmpty != true)
+                            Align(
+                              alignment: Alignment.bottomLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.all(Space.xs),
+                                child: Text(
+                                  title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleSmall,
+                                ),
+                              ),
+                            ),
+                          if (!rail &&
+                              seen > 0 &&
                               seen < total &&
                               widget.card?.isMovie == false &&
                               state?.status != WatchStatus.completed)
@@ -198,19 +220,31 @@ class _LibraryTileState extends ConsumerState<_LibraryTile> {
                     ),
                   ),
                   const SizedBox(height: Space.xs),
-                  Text(
-                    title,
-                    style: theme.textTheme.titleSmall,
-                    maxLines: _lines(context),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: Space.xxs),
-                  Text(
-                    _caption(widget.card, state),
-                    style: theme.textTheme.bodySmall,
-                    maxLines: _lines(context),
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  if (rail)
+                    Text(
+                      widget.railCaption!,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontSize: 13,
+                        height: 1.35,
+                      ),
+                      maxLines: _lines(context),
+                      overflow: TextOverflow.ellipsis,
+                    )
+                  else ...[
+                    Text(
+                      title,
+                      style: theme.textTheme.titleSmall,
+                      maxLines: _lines(context),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: Space.xxs),
+                    Text(
+                      _caption(widget.card, state),
+                      style: theme.textTheme.bodySmall,
+                      maxLines: _lines(context),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ],
               ),
             ),

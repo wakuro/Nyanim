@@ -115,6 +115,20 @@ void main() {
   tearDown(() {
     expect(traffic, isEmpty);
   });
+  test('un goût restauré hors des affiches embarquées retrouve son titre, même un échec réseau ne supprime pas sa clé', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('local.taste.$guestDatabaseFile', [
+      '+anilist:1',
+      '+anilist:2',
+      '-anilist:3',
+    ]);
+    final catalog = app.read(catalogRepositoryProvider);
+    final taste = (await catalog.getTaste()).valueOrNull!;
+    expect(taste.loved.first.displayTitle, 'Exemple');
+    expect(taste.loved.last.id, 'anilist:2');
+    expect(taste.disliked.single.id, 'anilist:3');
+    expect(await (catalog as LocalCatalog).confirmedIds(), isEmpty);
+  });
   LocalCatalog desktop() {
     final base = app.read(catalogRepositoryProvider) as LocalCatalog;
     return LocalCatalog(

@@ -20,6 +20,25 @@ void main() {
   });
 
   group('AuthRepositoryImpl.register — mapping des erreurs', () {
+    test(
+      'une origine HTTPS sans API compatible ne bloque pas le formulaire',
+      () async {
+        when(
+          () => dio.post<Map<String, dynamic>>(any(), data: any(named: 'data')),
+        ).thenAnswer(
+          (_) async => Response(
+            requestOptions: RequestOptions(),
+            data: {'ok': true},
+            statusCode: 200,
+          ),
+        );
+        expect((await repository.login('a@a.fr', 'motdepasse')).isErr, isTrue);
+        expect(
+          (await repository.register('a@a.fr', 'motdepasse', null)).isErr,
+          isTrue,
+        );
+      },
+    );
     test('un detail en liste (422 de validation Pydantic sans handler dédié) '
         'ne plante pas et produit un message lisible', () async {
       final requestOptions = RequestOptions(path: '/api/auth/register');

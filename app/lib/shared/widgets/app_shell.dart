@@ -154,7 +154,21 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).uri.toString();
     final phone = AppShell.isPhone(context);
-    final gallery = phone && Uri.parse(location).path == '/home';
+    final path = Uri.parse(location).path;
+    final gallery = phone && path == '/home';
+    final detail =
+        phone &&
+        path.startsWith('/catalog/') &&
+        MediaQuery.orientationOf(context) == Orientation.portrait;
+    final ownHeader =
+        detail ||
+        phone &&
+            const {
+              '/browse',
+              '/simulcast',
+              '/library',
+              '/profile',
+            }.contains(path);
     final p = context.palette;
 
     return CallbackShortcuts(
@@ -194,7 +208,7 @@ class _AppShellState extends ConsumerState<AppShell> {
         child: Scaffold(
           backgroundColor: context.palette.canvas,
           bottomNavigationBar:
-              phone && MediaQuery.viewInsetsOf(context).bottom == 0
+              phone && !detail && MediaQuery.viewInsetsOf(context).bottom == 0
               ? _PhoneTabs(location: location)
               : null,
           body: AnnotatedRegion<SystemUiOverlayStyle>(
@@ -206,6 +220,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                 gradient: gallery ? p.galleryLight : null,
               ),
               child: SafeArea(
+                top: !detail,
                 bottom: false,
                 child: Stack(
                   children: [
@@ -215,17 +230,21 @@ class _AppShellState extends ConsumerState<AppShell> {
                         child: widget.child,
                       ),
                     ),
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: phone
-                          ? _PhoneHeader(
-                              condensed: _condensed,
-                              transparent: gallery && !_condensed,
-                            )
-                          : _NavBar(condensed: _condensed, location: location),
-                    ),
+                    if (!ownHeader)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: phone
+                            ? _PhoneHeader(
+                                condensed: _condensed,
+                                transparent: gallery && !_condensed,
+                              )
+                            : _NavBar(
+                                condensed: _condensed,
+                                location: location,
+                              ),
+                      ),
                   ],
                 ),
               ),

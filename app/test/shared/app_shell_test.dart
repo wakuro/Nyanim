@@ -410,7 +410,7 @@ void main() {
     (tester) async {
       tester.view.padding = const FakeViewPadding(top: 39, bottom: 32);
       addTearDown(tester.view.resetPadding);
-      await shell(tester, width: 360, location: '/library', guest: true);
+      await shell(tester, width: 360, location: '/home', guest: true);
       expect(
         find.descendant(
           of: find.byTooltip('Profil local'),
@@ -437,11 +437,33 @@ void main() {
       );
       expect(find.text('Ma bibliothèque'), findsNothing);
       expect(find.byTooltip('Navigation : Ma bibliothèque'), findsOneWidget);
+      expect(find.text('Nyanim'), findsNothing);
+      await tester.tap(find.text('Accueil'));
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Profil local'));
       await tester.pumpAndSettle();
       expect(router.state.uri.path, '/profile');
     },
   );
+
+  testWidgets('la fiche portrait occupe aussi les zones des deux barres', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(top: 44, bottom: 30);
+    addTearDown(tester.view.resetPadding);
+    await shell(
+      tester,
+      width: 390,
+      location: '/catalog/a',
+      content: const ColoredBox(color: Colors.red, key: Key('cover')),
+    );
+    expect(find.text('Nyanim'), findsNothing);
+    expect(find.text('Accueil'), findsNothing);
+    expect(
+      tester.getRect(find.byKey(const Key('cover'))),
+      const Rect.fromLTWH(0, 0, 390, 720),
+    );
+  });
 
   testWidgets('à 480 px la bibliothèque est nommée sans troncature', (
     tester,
@@ -457,7 +479,7 @@ void main() {
   testWidgets('à 200 % les onglets gardent un espace entre les libellés', (
     tester,
   ) async {
-    await shell(tester, width: 320, scale: 2, guest: true);
+    await shell(tester, width: 320, scale: 2, guest: true, location: '/home');
     final labels = ['Accueil', 'Explorer', 'Planning', 'Bibliothèque'];
     for (var i = 1; i < labels.length; i++) {
       expect(
@@ -515,7 +537,7 @@ void main() {
   testWidgets('Réessayer utilise une seule tentative et suit la reprise', (
     tester,
   ) async {
-    await shell(tester, width: 320);
+    await shell(tester, width: 320, location: '/home');
     sync.add(
       const SyncStatus(
         pending: 0,
@@ -556,7 +578,7 @@ void main() {
   testWidgets(
     'à 320 px les onglets donnent accès aux quatre destinations et à la synchro',
     (tester) async {
-      await shell(tester, width: 320);
+      await shell(tester, width: 320, location: '/home');
       sync.add(const SyncStatus(pending: 12345, health: SyncHealth.stalled));
       await tester.pumpAndSettle();
       final status = find.bySemanticsLabel(
@@ -579,7 +601,7 @@ void main() {
         expect(find.text(label).hitTestable(), findsOneWidget);
       }
       expect(
-        tester.getSemantics(find.bySemanticsLabel('Navigation : Explorer')),
+        tester.getSemantics(find.bySemanticsLabel('Navigation : Accueil')),
         isSemantics(isSelected: true),
       );
       await tester.tap(find.text('Bibliothèque'));
@@ -597,6 +619,7 @@ void main() {
           tester,
           width: 320,
           scale: 2,
+          location: '/home',
           theme: AppTheme.light(seed: palette.seed),
         );
         expect(find.bySemanticsLabel(RegExp('Vérification')), findsOneWidget);
@@ -624,7 +647,7 @@ void main() {
   testWidgets(
     'avant de quitter, on peut conserver la session ou confirmer l’envoi différé',
     (tester) async {
-      await shell(tester, width: 320);
+      await shell(tester, width: 320, location: '/home');
       sync.add(const SyncStatus(pending: 2, health: SyncHealth.sending));
       await tester.pumpAndSettle();
       await logout(tester);

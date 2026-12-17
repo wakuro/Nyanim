@@ -82,8 +82,16 @@ async def _account_journey(clients: Any, clock: Any) -> None:
     assert created.json()["needs_onboarding"]
     tokens = created.json()["tokens"]
     phone = {"Authorization": f"Bearer {tokens['access_token']}"}
+    favorites = ["anilist:154587", "anilist:151807", "anilist:21519"]
+    for invalid in [favorites[:2], favorites[:2] * 2, [*favorites, "https://example.org"]]:
+        rejected = await client.post(
+            "/api/onboarding/preferences", headers=phone, json={"initial_likes": invalid}
+        )
+        assert rejected.status_code == 422
     setup = await client.post(
-        "/api/onboarding/preferences", headers=phone, json={"preferred_langs": ["vf", "vostfr"]}
+        "/api/onboarding/preferences",
+        headers=phone,
+        json={"preferred_langs": ["vf", "vostfr"], "initial_likes": favorites},
     )
     assert setup.status_code == 200 and setup.json()["onboarding_completed"]
     payload = {
@@ -101,6 +109,8 @@ async def _account_journey(clients: Any, clock: Any) -> None:
     mac = {"Authorization": f"Bearer {second['access_token']}"}
     prefs = (await client.get("/api/onboarding/status", headers=mac)).json()
     assert prefs["preferred_langs"] == ["vf", "vostfr"]
+    assert prefs["initial_likes"] == favorites
+    assert not (await client.get("/api/onboarding/status", headers=other)).json()["initial_likes"]
     changes = (await client.get(GET, headers=mac)).json()["changes"]
     assert changes["episode_progress"][0]["progress_seconds"] == 754
     assert changes["plugins"][0]["id"] == "nyaa"

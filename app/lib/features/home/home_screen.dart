@@ -73,7 +73,11 @@ class HomeScreen extends ConsumerWidget {
         ref.watch(nextEpisodesProvider).valueOrNull ??
         const <ContinueWatchingItem>[];
     final phone = AppShell.isPhone(context);
-    final sections = phone && ordered.isNotEmpty
+    final sections =
+        ordered.isNotEmpty &&
+            (phone ||
+                (ref.watch(heroTasteProvider)?.loved.isNotEmpty ?? false) &&
+                    !ordered.any((s) => s.key == 'for_you'))
         ? [
             ref.watch(forYouProvider),
             ...ordered.where((s) => s.key != 'for_you'),

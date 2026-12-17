@@ -8,6 +8,7 @@ import '../../core/di/providers.dart';
 import '../../core/result.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../shared/widgets/app_shell.dart';
 import '../../shared/widgets/brand_mark.dart';
@@ -21,14 +22,18 @@ import '../../shared/widgets/nyanim_state.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
 import '../catalog/catalog_controller.dart';
 import '../catalog/menus/anime_menu.dart';
+import '../catalog/menus/episode_menu.dart';
+import '../home/home_controller.dart';
 import '../home/widgets/home_rail.dart';
 import '../search/browse_index.dart';
 import '../search/title_search.dart';
+import 'reading.dart';
 
 part 'library_actions.dart';
 part 'library_controls.dart';
 part 'library_discovery.dart';
 part 'library_gallery.dart';
+part 'library_phone.dart';
 
 /// Le compte de l'utilisateur.
 final currentUserProvider = FutureProvider.autoDispose((ref) async {
@@ -147,6 +152,14 @@ class LibraryScreen extends ConsumerStatefulWidget {
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   final _actions = _LibraryActions();
+  bool _searching = false;
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -190,13 +203,29 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final cards = ref.watch(libraryCardsProvider);
     final index = cards.valueOrNull ?? const {};
     final metadata = ref.watch(libraryMetadataProvider);
-    final gutter = MediaQuery.sizeOf(context).width < 700
+    final phone = AppShell.isPhone(context);
+    final gutter = phone
+        ? 20.0
+        : MediaQuery.sizeOf(context).width < 700
         ? Space.md
         : Space.gutter;
-    final filtre = ref.watch(libraryFilterProvider);
+    final status = ref.watch(libraryFilterProvider);
     final nature = ref.watch(libraryKindProvider);
     final tri = ref.watch(librarySortProvider);
     final recherche = ref.watch(librarySearchProvider).trim();
+    final tools =
+        phone &&
+        (_searching ||
+            recherche.isNotEmpty ||
+            nature == LibraryKind.series ||
+            nature == LibraryKind.movies ||
+            (nature == LibraryKind.favorites && status != null));
+    final statuses = states.map((entry) => entry.status).toSet();
+    // Sans filtre explicite, ouvrir une collection non vide, y compris
+    // après le premier ajout « À voir » ou un retour depuis une fiche.
+    final filtre = phone && !tools && nature == LibraryKind.all
+        ? status ?? _statusLabels.keys.firstWhere(statuses.contains)
+        : status;
 
     final actifs = [for (final s in states) (state: s, card: index[s.animeId])];
 
@@ -222,26 +251,52 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final missing = actifs.any((entry) => entry.card == null);
     final loadingCards = cards.isLoading || metadata.isLoading;
     final cardError = cards.hasError || metadata.hasError;
-    void clearFilters() => _clearFilters(ref);
+    void clearFilters() {
+      _clearFilters(ref);
+      if (phone) setState(() => _searching = false);
+    }
 
-    return AmbientBackdrop(
-      tone: p.brand,
-      child: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                gutter,
-                gutter == Space.md
-                    ? AppShell.barHeight + Space.md
-                    : AppShell.topInset,
-                gutter,
-                gutter == Space.md ? Space.md : Space.lg,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+    void select(WatchStatus? status, LibraryKind kind, {bool search = false}) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      ref.read(libraryFilterProvider.notifier).state = status;
+      ref.read(libraryKindProvider.notifier).state = kind;
+      ref.read(librarySearchProvider.notifier).state = '';
+      setState(() => _searching = search);
+    }
+
+    final view = CustomScrollView(
+      controller: phone ? _scroll : null,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              gutter,
+              phone
+                  ? Space.xs
+                  : gutter == Space.md
+                  ? AppShell.barHeight + Space.md
+                  : AppShell.topInset,
+              gutter,
+              phone || gutter == Space.md ? Space.md : Space.lg,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (phone)
+                  _PhoneHeader(
+                    status: filtre,
+                    statuses: statuses,
+                    searching: tools,
+                    onSearch: () =>
+                        select(null, LibraryKind.all, search: !tools),
+                    onStatus: (value) => select(
+                      value,
+                      value == null ? LibraryKind.favorites : LibraryKind.all,
+                    ),
+                  ),
+                if (!phone || tools)
                   _LibraryControls(
+                    phone: phone,
                     kindCounts: {
                       for (final kind in LibraryKind.values)
                         kind: actifs.where((e) => _matchKind(e, kind)).length,
@@ -268,61 +323,69 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             );
                           },
                   ),
-                  if (missing || cardError) ...[
-                    if (loadingCards && !cardError) ...[
-                      const SizedBox(height: Space.md),
-                      Text(
-                        'Récupération des titres et affiches…',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ] else ...[
-                      const SizedBox(height: Space.md),
-                      Text(
-                        cardError
-                            ? 'La récupération des titres et affiches a échoué.'
-                            : 'Certaines fiches ne sont pas encore disponibles.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          if (cards.hasError) {
-                            ref.invalidate(libraryCardsProvider);
-                          }
-                          ref.invalidate(libraryMetadataProvider);
-                        },
-                        child: const Text('Réessayer les titres et affiches'),
-                      ),
-                    ],
+                if (missing || cardError) ...[
+                  if (loadingCards && !cardError) ...[
+                    const SizedBox(height: Space.md),
+                    Text(
+                      'Récupération des titres et affiches…',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ] else ...[
+                    const SizedBox(height: Space.md),
+                    Text(
+                      cardError
+                          ? 'La récupération des titres et affiches a échoué.'
+                          : 'Certaines fiches ne sont pas encore disponibles.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        if (cards.hasError) {
+                          ref.invalidate(libraryCardsProvider);
+                        }
+                        ref.invalidate(libraryMetadataProvider);
+                      },
+                      child: const Text('Réessayer les titres et affiches'),
+                    ),
                   ],
                 ],
-              ),
+              ],
             ),
           ),
-          if (visibles.isEmpty)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: gutter),
-                child: NyanimState(
-                  compact: true,
-                  icon: Icons.filter_alt_off_outlined,
-                  title: 'Aucun titre ne correspond',
-                  message: 'Critères actifs : ${criteria.join(' · ')}.',
-                  action: 'Effacer les filtres',
-                  onAction: clearFilters,
-                ),
-              ),
-            )
-          else
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(gutter, 0, gutter, Space.xxxl),
-              sliver: _LibraryGrid(
-                entries: visibles,
-                onFavorite: (id) => _actions.write(ref, id, add: false),
+        ),
+        if (visibles.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: gutter),
+              child: NyanimState(
+                compact: true,
+                icon: Icons.filter_alt_off_outlined,
+                title: 'Aucun titre ne correspond',
+                message: 'Critères actifs : ${criteria.join(' · ')}.',
+                action: 'Effacer les filtres',
+                onAction: clearFilters,
               ),
             ),
-        ],
-      ),
+          )
+        else if (phone && !tools && filtre == WatchStatus.watching)
+          SliverToBoxAdapter(
+            child: _Collections(
+              entries: visibles,
+              onSeeAll: (kind) => select(filtre, kind, search: true),
+              onFavorite: (id) => _actions.write(ref, id, add: false),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(gutter, 0, gutter, Space.xxxl),
+            sliver: _LibraryGrid(
+              entries: visibles,
+              onFavorite: (id) => _actions.write(ref, id, add: false),
+            ),
+          ),
+      ],
     );
+    return phone ? view : AmbientBackdrop(tone: p.brand, child: view);
   }
 
   static bool _matchKind(_Entry e, LibraryKind kind) {
@@ -365,9 +428,9 @@ class _LibraryWelcome extends StatelessWidget {
       child: CustomScrollView(
         slivers: [
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(
+            padding: EdgeInsets.fromLTRB(
               Space.md,
-              AppShell.topInset,
+              AppShell.isPhone(context) ? 0 : AppShell.topInset,
               Space.md,
               Space.lg,
             ),

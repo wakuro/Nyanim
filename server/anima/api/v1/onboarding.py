@@ -6,14 +6,19 @@ from fastapi import APIRouter
 
 from anima.api.deps import PreferencesDep, SessionDep
 from anima.core.clock import utcnow
-from anima.schemas.ingestion import OnboardingRequest, PreferencesOut
+from anima.schemas.ingestion import OnboardingRequest, OnboardingStatus, PreferencesOut
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
 
 
-@router.get("/status", response_model=PreferencesOut)
-async def onboarding_status(prefs: PreferencesDep) -> PreferencesOut:
-    return PreferencesOut.model_validate(prefs)
+@router.get("/status", response_model=OnboardingStatus)
+async def onboarding_status(prefs: PreferencesDep) -> OnboardingStatus:
+    return OnboardingStatus.model_validate(
+        {
+            **PreferencesOut.model_validate(prefs).model_dump(),
+            "initial_likes": prefs.ui.get("initial_likes", []),
+        }
+    )
 
 
 @router.post("/preferences", response_model=PreferencesOut)
@@ -30,6 +35,9 @@ async def complete_onboarding(
     prefs.preferred_langs = list(payload.preferred_langs)
     prefs.preferred_resolutions = list(payload.preferred_resolutions)
     prefs.data_saver = payload.data_saver
+    if payload.initial_likes is not None:
+        # Identifiants portables, sans création d'épisodes ou de suivi fictif.
+        prefs.ui = {**prefs.ui, "initial_likes": payload.initial_likes}
 
     if payload.data_saver:
         # Cohérence : le mode économie privilégie les codecs modernes, dont

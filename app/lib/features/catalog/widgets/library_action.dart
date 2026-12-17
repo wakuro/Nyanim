@@ -32,12 +32,14 @@ class LibraryAction extends ConsumerStatefulWidget {
     required this.state,
     this.onBanner = false,
     this.compact = false,
+    this.separateIcons = false,
   });
 
   final String animeId;
   final UserAnimeState? state;
   final bool onBanner;
   final bool compact;
+  final bool separateIcons;
 
   @override
   ConsumerState<LibraryAction> createState() => _LibraryActionState();
@@ -206,10 +208,11 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
 
     return MenuAnchor(
       childFocusNode: _menuFocus,
+      crossAxisUnconstrained: !widget.separateIcons,
       onClose: () {
         // MenuAnchor rend le focus au bouton. Au toucher il bloquerait la
         // rotation de la galerie ; au clavier, conserver ce point de retour.
-        if (widget.compact &&
+        if ((widget.compact || widget.separateIcons) &&
             FocusManager.instance.highlightMode == FocusHighlightMode.touch) {
           _menuFocus.unfocus();
         }
@@ -254,6 +257,52 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
       builder: (context, controller, _) {
         void toggle() =>
             controller.isOpen ? controller.close() : controller.open();
+        if (widget.separateIcons) {
+          final style = IconButton.styleFrom(
+            minimumSize: const Size.square(50),
+            visualDensity: VisualDensity.standard,
+            backgroundColor: p.surfaceRaised,
+            foregroundColor: p.textHigh,
+            side: BorderSide(color: p.hairline),
+          );
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                focusNode: _menuFocus,
+                tooltip: current == null ? label : '$label · $_menu',
+                style: style,
+                onPressed: _busy
+                    ? null
+                    : current == null
+                    ? () => _write(ref.read(addToLibraryProvider))
+                    : toggle,
+                onLongPress: _busy ? null : toggle,
+                icon: Icon(
+                  current == null
+                      ? Icons.bookmark_add_outlined
+                      : Icons.bookmark_added_outlined,
+                ),
+              ),
+              const SizedBox(width: 10),
+              IconButton(
+                tooltip: favorite
+                    ? 'Retirer des favoris'
+                    : 'Marquer comme favori',
+                style: style,
+                onPressed: _busy
+                    ? null
+                    : () => _write(ref.read(toggleFavoriteProvider)),
+                icon: Icon(
+                  favorite
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  color: favorite ? p.galleryAccent : null,
+                ),
+              ),
+            ],
+          );
+        }
         if (widget.compact) {
           return OutlinedButton.icon(
             focusNode: _menuFocus,

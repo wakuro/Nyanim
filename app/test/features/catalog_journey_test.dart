@@ -553,7 +553,11 @@ void main() {
     await t.binding.setSurfaceSize(const Size(320, 640));
     await t.pumpWidget(app(const CatalogScreen(animeId: 'a'), scale: 2));
     await t.pumpAndSettle();
-    await t.ensureVisible(find.text('Studio Est'));
+    await t.scrollUntilVisible(
+      find.text('Studio Est'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
     await t.pumpAndSettle();
     expect(find.text('Studio Est').hitTestable(), findsOneWidget);
     expect(t.takeException(), isNull);
@@ -740,12 +744,17 @@ void main() {
             t.getRect(
               find
                   .byWidgetPredicate(
-                    (w) => w is SmartImage && w.url == 'demo://affiche',
+                    (w) =>
+                        w is SmartImage &&
+                        w.url ==
+                            (compact
+                                ? banner ?? 'demo://affiche'
+                                : 'demo://affiche'),
                   )
                   .last,
             ),
             t.getRect(find.text(_series.canonicalTitle)),
-            t.getRect(find.text('Lire S01 É01')),
+            t.getRect(find.text(compact ? 'Lire · Ép. 1' : 'Lire S01 É01')),
             t.getRect(find.text(_series.synopsis!)),
           ];
         }

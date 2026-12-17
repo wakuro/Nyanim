@@ -2,6 +2,8 @@ import 'package:anima/core/theme/app_theme.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/user_anime_state.dart';
 import 'package:anima/features/library/library_screen.dart';
+import 'package:anima/features/catalog/menus/anime_menu.dart';
+import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/search/browse_index.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -39,6 +41,8 @@ Future<ProviderContainer> _open(
   final container = ProviderContainer(
     overrides: [
       libraryProvider.overrideWith((ref) => states()),
+      continueWatchingProvider.overrideWith((_) => Stream.value([])),
+      menuStatesProvider.overrideWith((_) => Stream.value({})),
       browseIndexProvider.overrideWith((_) => Stream.value(const {})),
       libraryCardsProvider.overrideWith(
         (ref) => cards?.call() ?? Stream.value({'a': _card}),
@@ -85,6 +89,24 @@ Future<ProviderContainer> _open(
 }
 
 void main() {
+  testWidgets(
+    'Un titre en pause reste accessible sans cocher un autre statut',
+    (t) async {
+      await _open(
+        t,
+        states: () =>
+            Stream.value([_state.copyWith(status: WatchStatus.onHold)]),
+        size: const Size(390, 844),
+      );
+      expect(find.text('Alpha'), findsOneWidget);
+      await t.tap(find.text('En pause'));
+      await t.pumpAndSettle();
+      expect(find.text('En pause'), findsWidgets);
+      await t.tap(find.text('En cours'));
+      await t.pumpAndSettle();
+      expect(find.text('Aucun titre ne correspond'), findsOneWidget);
+    },
+  );
   testWidgets('La première visite ne présente que la découverte', (t) async {
     await _open(t, states: () => Stream.value([]), narrow: true);
     expect(find.byType(TextField), findsNothing);
@@ -117,10 +139,12 @@ void main() {
         states: () => Stream.value([_state]),
         size: const Size(360, 800),
       );
+      await t.tap(find.byTooltip('Rechercher'));
+      await t.pumpAndSettle();
       expect(find.text('1 titre'), findsOneWidget);
       expect(
         t.getTopLeft(find.byType(TextField)).dy,
-        greaterThan(t.getBottomLeft(find.text('Ma bibliothèque')).dy),
+        greaterThan(t.getBottomLeft(find.text('Recherche')).dy),
       );
       expect(
         t.getBottomLeft(find.text('Tout')).dy,
@@ -248,6 +272,8 @@ void main() {
     'Une grande police réserve la hauteur du texte, pas une deuxième affiche',
     (t) async {
       await _open(t, states: () => Stream.value([_state]), narrow: true);
+      await t.tap(find.byTooltip('Rechercher'));
+      await t.pumpAndSettle();
       await t.drag(find.byType(CustomScrollView), const Offset(0, -580));
       await t.pumpAndSettle();
       final grid = t.renderObject<RenderSliverGrid>(find.byType(SliverGrid));
@@ -283,6 +309,8 @@ void main() {
         states: () => Stream.value([_state]),
         narrow: true,
       );
+      await t.tap(find.byTooltip('Rechercher'));
+      await t.pumpAndSettle();
       final films = find.text('Films');
       await t.ensureVisible(films);
       await t.pumpAndSettle();

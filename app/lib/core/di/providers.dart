@@ -23,9 +23,24 @@ import '../../domain/repositories/settings_repository.dart';
 import '../../domain/repositories/sync_repository.dart';
 import '../config/app_config.dart';
 
+final accountServerProvider = StateProvider<String?>((ref) => null);
 final appConfigProvider = Provider<AppConfig>((ref) {
-  return AppConfig.fromEnvironment();
+  final config = AppConfig.fromEnvironment();
+  final url = ref.watch(accountServerProvider);
+  return url == null ? config : config.withServer(url);
 });
+
+enum RegistrationOrigin { welcome }
+
+typedef AccountEntry = ({String route, RegistrationOrigin? origin});
+final entryRouteProvider = Provider<AccountEntry>(
+  (_) => (route: '/home', origin: null),
+);
+final selectAccountServerProvider =
+    Provider<void Function(String, AccountEntry)>(
+      (ref) =>
+          (url, route) => ref.read(accountServerProvider.notifier).state = url,
+    );
 
 final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {
   return const FlutterSecureStorage(
@@ -118,7 +133,11 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
     tokenStorage: storage,
   );
   ref.onDispose(() => client.dio.close(force: true));
-  return AuthRepositoryImpl(dio: client.dio, tokenStorage: storage);
+  return AuthRepositoryImpl(
+    dio: client.dio,
+    tokenStorage: storage,
+    guestProfile: guestDatabaseFile,
+  );
 });
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {

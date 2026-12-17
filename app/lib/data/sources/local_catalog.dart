@@ -28,6 +28,7 @@ import '../local/database.dart'
         VostfrProof;
 import '../remote/dto/catalog_dto.dart' show SourceDto;
 import '../repositories/catalog_repository_impl.dart';
+import '../repositories/first_run_store.dart';
 import '../local/local_torrent_engine.dart';
 import 'local_edits.dart';
 import 'metadata.dart';
@@ -773,12 +774,32 @@ class LocalCatalog
   Future<Result<TasteSelection, AppFailure>> getTaste() async {
     final prefs = await SharedPreferences.getInstance();
     final ids = prefs.getStringList('local.taste.$profileKey') ?? [];
-    final index = await cache.watchCardIndex().first;
-    List<AnimeCard> cards(String sign) => ids
-        .where((id) => id.startsWith(sign))
-        .map((id) => index[id.substring(1)])
-        .nonNulls
-        .toList();
+    final index = {
+      ...FirstRunStore.cards(prefs, profileKey),
+      ...await cache.watchCardIndex().first,
+    };
+    final missing = {
+      for (final key in ids)
+        if (key.length > 1 && !index.containsKey(key.substring(1)))
+          key.substring(1),
+    };
+    if (missing.isNotEmpty) {
+      // Les goûts restaurés peuvent précéder le catalogue sur cet appareil.
+      // Charger les fiches ne confirme aucune source de lecture.
+      await cacheMissingCards(missing.toList());
+      index.addAll(await cache.watchCardIndex().first);
+    }
+    List<AnimeCard> cards(String sign) => [
+      for (final key in ids)
+        if (key.startsWith(sign) && key.length > 1)
+          index[key.substring(1)] ??
+              AnimeCard(
+                id: key.substring(1),
+                canonicalTitle: 'Titre indisponible',
+                kind: 'unknown',
+                status: 'unknown',
+              ),
+    ];
     return Result.ok(TasteSelection(loved: cards('+'), disliked: cards('-')));
   }
 

@@ -9,11 +9,13 @@ import '../../shared/widgets/clay/clay_button.dart';
 import '../../shared/widgets/clay/clay_field.dart';
 import '../../shared/widgets/clay/clay_surface.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
+import 'account_gateway.dart';
 
 class AuthForm extends StatefulWidget {
   const AuthForm({
     super.key,
     required this.registering,
+    this.fromWelcome = false,
     required this.loading,
     required this.success,
     required this.failure,
@@ -23,10 +25,17 @@ class AuthForm extends StatefulWidget {
   });
 
   final bool registering;
+  final bool fromWelcome;
   final bool loading;
   final bool success;
   final AppFailure? failure;
-  final void Function(String email, String password, String? name) onSubmit;
+  final void Function(
+    String email,
+    String password,
+    String? name, {
+    required bool useGuestChoices,
+  })
+  onSubmit;
   final VoidCallback onChanged;
   final VoidCallback onSwitch;
 
@@ -47,6 +56,7 @@ class _AuthFormState extends State<AuthForm> {
   bool _obscure = true;
   bool _obscureConfirm = true;
   bool _validate = false;
+  late bool _useGuestChoices = widget.fromWelcome;
 
   @override
   void dispose() {
@@ -129,6 +139,7 @@ class _AuthFormState extends State<AuthForm> {
       _email.text.trim(),
       _password.text,
       name.isEmpty ? null : name,
+      useGuestChoices: widget.registering && _useGuestChoices,
     );
   }
 
@@ -198,6 +209,7 @@ class _AuthFormState extends State<AuthForm> {
           'Le compte est facultatif. Il synchronise votre suivi et vos plugins entre vos appareils. Vous pourrez importer votre profil local après la connexion.',
           style: text.bodyMedium,
         ),
+        AccountGateway.serverButton(context, busy: busy),
         const SizedBox(height: Space.lg),
         if (register) ...[
           ClayTextField(
@@ -236,6 +248,19 @@ class _AuthFormState extends State<AuthForm> {
           Text('12 caractères minimum', style: text.bodyMedium),
           const SizedBox(height: Space.md),
           _passwordField(confirmation: true),
+          Material(
+            type: MaterialType.transparency,
+            child: CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _useGuestChoices,
+              title: const Text(
+                'Reprendre ma langue et mes coups de cœur du profil invité',
+              ),
+              onChanged: busy
+                  ? null
+                  : (value) => setState(() => _useGuestChoices = value == true),
+            ),
+          ),
         ],
         if (widget.failure case final failure?) ...[
           const SizedBox(height: Space.md),
@@ -338,6 +363,7 @@ class _AuthFormState extends State<AuthForm> {
 }
 
 String _message(AppFailure error) {
+  if (error.code == 'incompatible_server') return error.message;
   if (error.code == 'rate_limited' || error.statusCode == 429) {
     return 'Trop de tentatives. Patientez un moment avant de réessayer.';
   }

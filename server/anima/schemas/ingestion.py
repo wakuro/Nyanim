@@ -6,7 +6,9 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+
+from anima.schemas.portable_sync import AnimeKey
 
 # ── Préférences / onboarding ───────────────────────────────────────────────
 LanguageChoice = Literal["vostfr", "vf"]
@@ -33,6 +35,14 @@ class OnboardingRequest(BaseModel):
         "720p",
     ]
     data_saver: bool = False
+    initial_likes: Annotated[list[AnimeKey], Field(min_length=3, max_length=5)] | None = None
+
+    @field_validator("initial_likes")
+    @classmethod
+    def distinct_likes(cls, ids: list[str] | None) -> list[str] | None:
+        if ids and len(set(ids)) != len(ids):
+            raise ValueError("Choisissez des œuvres distinctes.")
+        return ids
 
 
 class PreferencesUpdate(BaseModel):
@@ -60,6 +70,10 @@ class PreferencesOut(BaseModel):
     data_saver: bool
     prefer_multi_audio: bool
     onboarding_completed: bool
+
+
+class OnboardingStatus(PreferencesOut):
+    initial_likes: list[AnimeKey]
 
 
 # ── Flux ───────────────────────────────────────────────────────────────────

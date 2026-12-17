@@ -28,6 +28,7 @@ class EpisodeTile extends StatelessWidget {
     this.onChangeSource,
     this.sources,
     this.onRetry,
+    this.inRail = false,
   });
 
   final Episode episode;
@@ -37,6 +38,10 @@ class EpisodeTile extends StatelessWidget {
   final VoidCallback? onRetry;
   final UserEpisodeProgress? progress;
   final Color tone;
+  final bool inRail;
+
+  static double railExtentFor(double width, double scale) =>
+      width * .6 + Space.md + 80 * scale.clamp(1, double.infinity);
 
   /// Hauteur de tout ce qui n'est pas la miniature : titre, synopsis, note,
   /// date, durée, rangée des sources, marges internes et filet.
@@ -74,6 +79,101 @@ class EpisodeTile extends StatelessWidget {
     final fraction = (duration != null && duration > 0 && pr != null)
         ? (pr.progressSeconds / duration).clamp(0.0, 1.0)
         : 0.0;
+
+    if (inRail) {
+      final title = e.titleFr ?? e.title;
+      final elapsed = pr?.progressSeconds ?? 0;
+      final remaining = (duration ?? 0) - elapsed;
+      final caption = watched
+          ? 'Vu'
+          : elapsed > 0 && remaining > 0
+          ? '${(remaining / 60).ceil()} min restante${remaining > 60 ? 's' : ''}'
+          : duration != null && duration > 0
+          ? '${(duration / 60).ceil()} min'
+          : null;
+      return ClayTappable(
+        onTap: onPlay,
+        hoverLift: 0,
+        builder: (_, hovered, pressed) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: Radii.rSm,
+              child: AspectRatio(
+                aspectRatio: 5 / 3,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    SmartImage(
+                      url: e.stillImageUrl ?? e.thumbnailUrl,
+                      tone: tone,
+                    ),
+                    if (watched || elapsed > 0 || hovered || pressed)
+                      Center(
+                        child: CircleAvatar(
+                          radius: 19,
+                          backgroundColor: p.voidBg.withValues(alpha: .72),
+                          child: Icon(
+                            watched
+                                ? Icons.check_rounded
+                                : Icons.play_arrow_rounded,
+                            color: p.textHigh,
+                          ),
+                        ),
+                      ),
+                    if (fraction > 0 && !watched)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: fraction,
+                          minHeight: 4,
+                          color: p.galleryAccent,
+                          backgroundColor: p.textHigh.withValues(alpha: .3),
+                        ),
+                      ),
+                    if (sources is AsyncError)
+                      Align(
+                        alignment: Alignment.topRight,
+                        child: IconButton.filledTonal(
+                          tooltip: 'Réessayer',
+                          icon: const Icon(Icons.refresh_rounded),
+                          onPressed: onRetry,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: Space.xs),
+            Text(
+              title == null || title.isEmpty
+                  ? 'Épisode ${e.episodeNumber}'
+                  : '${e.episodeNumber}. $title',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                letterSpacing: -.25,
+              ),
+            ),
+            if (caption != null) ...[
+              const SizedBox(height: Space.xs),
+              Text(
+                caption,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: p.textMid,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
 
     return ClayTappable(
       onTap: onPlay,

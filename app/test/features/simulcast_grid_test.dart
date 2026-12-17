@@ -146,6 +146,82 @@ Iterable<Scrollable> _defilementsHorizontaux(WidgetTester tester) => tester
     .where((s) => axisDirectionToAxis(s.axisDirection) == Axis.horizontal);
 
 void main() {
+  testWidgets(
+    'Planning : semaine compacte, première sortie illustrée puis heures du profil',
+    (t) async {
+      final depot = _Depot();
+      when(depot.getSimulcast).thenAnswer(
+        (_) async => Result.ok([
+          SimulcastEntry(
+            anime: _card('soir'),
+            airsAt: _jour(0).copyWith(hour: 19, minute: 15),
+            timeIsEstimated: true,
+            episodeNumber: 7,
+          ),
+          SimulcastEntry(
+            anime: _card('inconnue'),
+            airsAt: _jour(0).copyWith(hour: 9),
+          ),
+          SimulcastEntry(
+            anime: const AnimeCard(
+              id: 'matin',
+              canonicalTitle: 'Le matin',
+              kind: 'tv',
+              status: 'releasing',
+              bannerImageUrl: 'demo://matin',
+            ),
+            airsAt: _jour(0).copyWith(hour: 12),
+            timeIsEstimated: true,
+            episodeNumber: 5,
+          ),
+          SimulcastEntry(anime: _card('demain'), airsAt: _jour(1)),
+        ]),
+      );
+      await _pumpGrid(t, const Size(390, 844), depot: depot);
+      expect(t.getTopLeft(find.text('Planning')).dy, lessThan(24));
+      expect(t.getTopLeft(_carte(-2)).dy, t.getTopLeft(_carte(4)).dy);
+      expect(find.text('3 sorties'), findsOneWidget);
+      final banner = find.byWidgetPredicate(
+        (w) => w is SmartImage && w.url == 'demo://matin',
+      );
+      expect(t.getSize(banner).width, greaterThan(300));
+      expect(
+        t.getTopLeft(banner).dy,
+        lessThan(t.getTopLeft(find.text('19:15')).dy),
+      );
+      expect(find.textContaining('12:00'), findsOneWidget);
+      expect(find.textContaining('estimée'), findsNWidgets(2));
+      expect(find.textContaining('VOSTFR'), findsNWidgets(3));
+      expect(find.textContaining('09:00'), findsNothing);
+      expect(find.textContaining('Heure à confirmer'), findsOneWidget);
+      await t.tap(find.text('Le matin'));
+      await t.pumpAndSettle();
+      expect(find.text('Fiche matin'), findsOneWidget);
+      GoRouter.of(t.element(find.text('Fiche matin'))).pop();
+      await t.pumpAndSettle();
+      await t.tap(find.text('1 sortie'));
+      await t.pumpAndSettle();
+      expect(find.text(_card('demain').displayTitle), findsOneWidget);
+      expect(find.text('Le matin'), findsNothing);
+      await t.tap(find.byTooltip('Aujourd’hui'));
+      await t.pumpAndSettle();
+      expect(find.text('Le matin'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Planning paysage conserve la semaine, la sélection et les actions',
+    (t) async {
+      await _pumpGrid(t, const Size(844, 390));
+      expect(find.text('Planning'), findsOneWidget);
+      await t.tap(_carte(4));
+      await t.pumpAndSettle();
+      await t.tap(find.text(_card('a4').displayTitle));
+      await t.pumpAndSettle();
+      expect(find.text('Fiche a4'), findsOneWidget);
+    },
+  );
+
   test('un cache corrompu ne bloque pas la requête et les actualisations simultanées partagent son résultat', () async {
     SharedPreferences.setMockInitialValues({
       'planning': '[{"at":9999999999999999}]',
@@ -427,7 +503,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
-    expect(find.text('Ép. 9'), findsOneWidget);
+    expect(find.textContaining('Épisode 9'), findsOneWidget);
     final titre = find.text(_card('a2').displayTitle);
     await tester.ensureVisible(titre);
     await tester.pumpAndSettle();
