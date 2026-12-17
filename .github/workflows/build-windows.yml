@@ -62,13 +62,13 @@ jobs:
           flutter test --no-pub -r expanded test/data/local_torrent_engine_test.dart 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows.log"
       - name: Compiler Nyanim
         working-directory: app
-        run: flutter build windows --release --no-pub 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows.log"
+        run: flutter build windows --release --no-pub --verbose 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows.log"
       - name: Résumer les erreurs Windows
         if: failure()
         run: |
           $log = "$env:RUNNER_TEMP/windows.log"
           if (Test-Path $log) {
-            Get-Content $log | Select-String 'error|exception|failed|impossible|expected:|actual:|\[E\]' -Context 0,2 |
+            Get-Content $log | Select-String 'CMake Error|error (C|LNK)\d+|file INSTALL cannot|Exception:|Expected:|Actual:|\[E\]' -Context 0,4 |
               Select-Object -First 6 | ForEach-Object {
                 $msg = ($_.ToString() -replace '[\r\n]+', ' ' -replace '%','%25')
                 Write-Output "::error::$msg"

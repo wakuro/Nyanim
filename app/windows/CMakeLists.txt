@@ -83,7 +83,9 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 
 # Le workflow Windows prépare Node et le module WebTorrent pour cette architecture.
 if(DEFINED ENV{NYANIM_STREAMER_DIR})
-  install(DIRECTORY "$ENV{NYANIM_STREAMER_DIR}/"
+  # Éviter que cmake_install.cmake interprète les antislashs de Windows.
+  file(TO_CMAKE_PATH "$ENV{NYANIM_STREAMER_DIR}" STREAMER_DIR)
+  install(DIRECTORY "${STREAMER_DIR}/"
     DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/nyanim-streamer" COMPONENT Runtime)
 endif()
 
