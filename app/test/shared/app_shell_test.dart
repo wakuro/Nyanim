@@ -411,6 +411,13 @@ void main() {
       tester.view.padding = const FakeViewPadding(top: 39, bottom: 32);
       addTearDown(tester.view.resetPadding);
       await shell(tester, width: 360, location: '/library', guest: true);
+      expect(
+        find.descendant(
+          of: find.byTooltip('Profil local'),
+          matching: find.byIcon(Icons.person_rounded),
+        ),
+        findsOneWidget,
+      );
       expect(tester.getTopLeft(find.text('Nyanim')).dy, greaterThan(39));
       for (final (label, route) in [
         ('Accueil', '/home'),

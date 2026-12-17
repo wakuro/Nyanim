@@ -50,7 +50,9 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify "$apk"
           "$tools/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'
-          unzip -t "$apk" assets/flutter_assets/assets/branding/guest.webp lib/arm64-v8a/libmpv.so
+          unzip -t "$apk" assets/flutter_assets/assets/branding/nyanim-mark.png lib/arm64-v8a/libmpv.so
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries.txt"
+          if grep -Fq '/branding/guest.webp' "$RUNNER_TEMP/entries.txt"; then exit 1; fi
           # Le lien public sans compte requiert une archive ZIP.
           base="$RUNNER_TEMP/Nyanim-$VERSION-Android-arm64"
           cp "$apk" "$base.apk"
@@ -84,4 +86,5 @@ jobs:
           flutter build ios --release --no-codesign --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER"
           bundle=build/ios/iphoneos/Runner.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$bundle/Info.plist")" = Nyanim
-          test -s "$bundle/Frameworks/App.framework/flutter_assets/assets/branding/guest.webp"
+          test -s "$bundle/Frameworks/App.framework/flutter_assets/assets/branding/nyanim-mark.png"
+          test ! -e "$bundle/Frameworks/App.framework/flutter_assets/assets/branding/guest.webp"

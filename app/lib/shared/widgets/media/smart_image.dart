@@ -124,6 +124,7 @@ class SmartImage extends StatelessWidget {
                 fit: fit,
                 alignment: alignment,
                 fadeInDuration: Duration.zero,
+                fadeOutDuration: Duration.zero,
                 placeholder: (_, __) => placeholder(),
                 errorWidget: (_, __, ___) => placeholder(failed: failed),
               );
@@ -139,9 +140,9 @@ class SmartImage extends StatelessWidget {
                 },
           fit: fit,
           alignment: alignment,
-          fadeInDuration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : Motion.instant,
+          // L’aperçu disparaît dès la première trame décodée. Un fondu
+          // d’entrée seul expose alors le fond pendant une ou plusieurs trames.
+          fadeInDuration: Duration.zero,
           fadeOutDuration: Duration.zero,
           // L'une des deux dimensions suffit à borner le décodage ; les
           // donner toutes les deux déformerait le rapport de l'image.

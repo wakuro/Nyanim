@@ -1150,7 +1150,7 @@ void main() {
     const Size(360, 720),
     const Size(1440, 1000),
   ]) {
-    testWidgets('affiche entière et commandes à 200 % : $size', (t) async {
+    testWidgets('cadrage des affiches et commandes à 200 % : $size', (t) async {
       String? played, opened, added, undone;
       await mount(
         t,
@@ -1192,11 +1192,22 @@ void main() {
       final phone = size.width < 600;
       final first = phone ? galleryCards.first : cards.first;
       final poster = find.byWidgetPredicate(
-        (w) =>
-            w is SmartImage &&
-            w.url == first.coverImageUrl &&
-            w.fit == BoxFit.contain,
+        (w) => w is SmartImage && w.url == first.coverImageUrl,
       );
+      expect(
+        t.widget<SmartImage>(poster).fit,
+        phone ? BoxFit.cover : BoxFit.contain,
+      );
+      if (phone) {
+        for (final image in t.widgetList<SmartImage>(find.byType(SmartImage))) {
+          for (final source in [const Size(500, 700), const Size(400, 800)]) {
+            const card = Size(220, 330);
+            final fitted = applyBoxFit(image.fit, source, card);
+            expect(fitted.destination, card);
+            expect(fitted.source.aspectRatio, closeTo(card.aspectRatio, .001));
+          }
+        }
+      }
       final rect = t.getRect(poster);
       expect(rect.width / rect.height, closeTo(2 / 3, .01));
       final title = t.getRect(find.text(first.displayTitle));

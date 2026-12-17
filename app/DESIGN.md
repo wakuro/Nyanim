@@ -174,7 +174,8 @@ bouton principal ne fonctionne que s'il est rare.
 
 ## Règles d'écran
 
-**Galerie sur téléphone** — centrer une affiche 2:3 entière entre deux
+**Galerie sur téléphone** — remplir le cadre 2:3 par recadrage centré, sans
+étirement ni bandes vides. Centrer la carte principale entre deux
 affiches inclinées. Placer le titre et les actions sous l’image, à droite en
 paysage. Le balayage et l’appui sur une voisine changent la sélection ; un
 appui au centre ouvre la fiche. Une œuvre sans affiche reste dans les rangées.

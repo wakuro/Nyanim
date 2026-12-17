@@ -803,12 +803,7 @@ MenuStyle _menuStyle(BuildContext context) => MenuStyle(
 class _AvatarMenu extends ConsumerWidget {
   const _AvatarMenu();
 
-  Widget _button(
-    BuildContext context,
-    String label,
-    VoidCallback onPressed, {
-    bool guest = false,
-  }) {
+  Widget _button(BuildContext context, String label, VoidCallback onPressed) {
     if (!AppShell.isPhone(context)) {
       return ClayIconButton(
         icon: Icons.person_rounded,
@@ -830,19 +825,11 @@ class _AvatarMenu extends ConsumerWidget {
           color: p.surfaceHigh,
           border: Border.all(color: p.galleryAccent, width: 1.5),
         ),
-        child: guest
-            ? ClipOval(
-                child: Image.asset(
-                  'assets/branding/guest.webp',
-                  fit: BoxFit.cover,
-                  excludeFromSemantics: true,
-                ),
-              )
-            : Icon(
-                Icons.person_rounded,
-                size: 22,
-                color: Theme.of(context).colorScheme.primary,
-              ),
+        child: Icon(
+          Icons.person_rounded,
+          size: 22,
+          color: Theme.of(context).colorScheme.primary,
+        ),
       ),
     );
   }
@@ -850,12 +837,7 @@ class _AvatarMenu extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (ref.watch(localOnlyProvider)) {
-      return _button(
-        context,
-        'Profil local',
-        () => context.go('/profile'),
-        guest: true,
-      );
+      return _button(context, 'Profil local', () => context.go('/profile'));
     }
     final p = context.palette;
 

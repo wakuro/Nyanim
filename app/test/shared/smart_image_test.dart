@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +20,64 @@ import 'package:anima/shared/widgets/media/smart_image.dart';
 /// Le réglage tient en deux propriétés faciles à perdre au premier
 /// remaniement du widget : d'où ces mesures.
 void main() {
+  testWidgets('aucune image vide entre l’aperçu et le fond HD', (t) async {
+    const url = 'https://image.tmdb.org/t/p/original/transition.jpg';
+    final hd = Completer<ImageInfo>();
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawColor(Colors.blue, BlendMode.src);
+    final image = recorder.endRecording().toImageSync(2, 2);
+    addTearDown(image.dispose);
+    const preview = CachedNetworkImageProvider(
+      'https://image.tmdb.org/t/p/w780/transition.jpg',
+    );
+    final key = await const ResizeImage(
+      CachedNetworkImageProvider(url, maxWidth: 3840),
+      width: 960,
+    ).obtainKey(ImageConfiguration.empty);
+    imageCache.putIfAbsent(
+      preview,
+      () => OneFrameImageStreamCompleter(
+        Future.value(ImageInfo(image: image.clone())),
+      ),
+    );
+    imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(hd.future));
+    addTearDown(() {
+      imageCache.evict(key);
+      imageCache.evict(preview);
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: const Center(
+          child: SizedBox(
+            width: 120,
+            height: 100,
+            child: SmartImage(url: url, backdrop: true),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final painted = find.byWidgetPredicate(
+      (w) => w is RawImage && w.image != null,
+    );
+    expect(painted, findsOneWidget);
+    hd.complete(ImageInfo(image: image.clone()));
+    await t.pump();
+    await t.pump();
+    expect(painted, findsOneWidget);
+    for (final fade in t.widgetList<FadeTransition>(
+      find.ancestor(of: painted, matching: find.byType(FadeTransition)),
+    )) {
+      expect(
+        fade.opacity.value,
+        1,
+        reason: 'La première trame HD doit être opaque',
+      );
+    }
+    await t.pumpAndSettle();
+    expect(find.byType(CachedNetworkImage), findsOneWidget);
+  });
   testWidgets(
     'une grande affiche Retina remonte à l’original avec aperçu temporaire',
     (t) async {

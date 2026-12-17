@@ -63,7 +63,6 @@ flutter:
       fonts:
         - asset: assets/fonts/Inter.ttf
   assets:
-    - assets/branding/guest.webp
     - assets/branding/nyanim-mark.png
     - assets/branding/nyanim-icon.png
     - assets/fonts/Inter-OFL.txt

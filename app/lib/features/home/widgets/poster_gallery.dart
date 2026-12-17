@@ -274,7 +274,7 @@ class _PosterGalleryState extends State<_PosterGallery>
               ),
               child: SmartImage(
                 url: card.coverImageUrl,
-                fit: BoxFit.contain,
+                fit: BoxFit.cover,
                 onError: widget.onError,
               ),
             ),
