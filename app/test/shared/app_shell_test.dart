@@ -403,18 +403,34 @@ void main() {
     },
   );
 
-  testWidgets('à 360 px le titre court ou son icône garde le nom complet', (
-    tester,
-  ) async {
-    await shell(tester, width: 360, location: '/library');
-    expect(
-      find.bySemanticsLabel('Navigation : Ma bibliothèque'),
-      findsOneWidget,
-    );
-    expect(find.text('Ma bibliothèque'), findsNothing);
-    expect(find.byTooltip('Navigation : Ma bibliothèque'), findsOneWidget);
-    expect(find.byIcon(Icons.local_library_outlined), findsOneWidget);
-  });
+  testWidgets(
+    'à 360 px les quatre onglets restent au-dessus de la zone système',
+    (tester) async {
+      tester.view.padding = const FakeViewPadding(top: 39, bottom: 32);
+      addTearDown(tester.view.resetPadding);
+      await shell(tester, width: 360, location: '/library', guest: true);
+      expect(tester.getTopLeft(find.text('Nyanim')).dy, greaterThan(39));
+      for (final (label, route) in [
+        ('Accueil', '/home'),
+        ('Explorer', '/browse'),
+        ('Planning', '/simulcast'),
+        ('Bibliothèque', '/library'),
+      ]) {
+        final tab = find.text(label).hitTestable();
+        expect(tester.getBottomLeft(tab).dy, inInclusiveRange(620, 688));
+        await tester.tap(tab);
+        await tester.pumpAndSettle();
+        expect(router.state.uri.path, route);
+      }
+      expect(
+        find.bySemanticsLabel('Navigation : Ma bibliothèque'),
+        findsOneWidget,
+      );
+      expect(find.text('Ma bibliothèque'), findsNothing);
+      expect(find.byTooltip('Navigation : Ma bibliothèque'), findsOneWidget);
+      expect(find.byIcon(Icons.local_library_outlined), findsOneWidget);
+    },
+  );
 
   testWidgets('à 480 px la bibliothèque est nommée sans troncature', (
     tester,
@@ -436,7 +452,7 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
-    expect(find.bySemanticsLabel('Navigation : Genres'), findsOneWidget);
+    expect(find.bySemanticsLabel('Navigation : Explorer'), findsOneWidget);
   });
 
   testWidgets(
@@ -453,7 +469,7 @@ void main() {
   );
 
   testWidgets('le menu compact se parcourt au clavier', (tester) async {
-    await shell(tester, width: 320);
+    await shell(tester, width: 680);
     for (final key in [
       LogicalKeyboardKey.tab,
       LogicalKeyboardKey.tab,
@@ -512,7 +528,7 @@ void main() {
   );
 
   testWidgets(
-    'à 320 px le menu donne accès aux quatre destinations et à la synchro',
+    'à 320 px les onglets donnent accès aux quatre destinations et à la synchro',
     (tester) async {
       await shell(tester, width: 320);
       sync.add(const SyncStatus(pending: 12345, health: SyncHealth.stalled));
@@ -533,19 +549,14 @@ void main() {
       );
       await tester.tap(find.text('Fermer'));
       await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel('Navigation : Genres'));
-      await tester.pumpAndSettle();
-      for (final category in navCategories) {
-        expect(
-          find.widgetWithText(MenuItemButton, category.label),
-          findsOneWidget,
-        );
+      for (final label in ['Accueil', 'Explorer', 'Planning', 'Bibliothèque']) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
       }
       expect(
-        tester.getSemantics(find.widgetWithText(MenuItemButton, 'Genres')),
+        tester.getSemantics(find.bySemanticsLabel('Navigation : Explorer')),
         isSemantics(isSelected: true),
       );
-      await tester.tap(find.text('Ma bibliothèque'));
+      await tester.tap(find.text('Bibliothèque'));
       await tester.pumpAndSettle();
       expect(router.state.uri.path, '/library');
       expect(tester.takeException(), isNull);
@@ -576,9 +587,9 @@ void main() {
           find.bySemanticsLabel(RegExp('Aucune modification en attente')),
           findsNothing,
         );
-        await tester.tap(find.bySemanticsLabel('Navigation : Genres'));
+        await tester.tap(find.bySemanticsLabel('Navigation : Ma bibliothèque'));
         await tester.pumpAndSettle();
-        expect(find.text('Ma bibliothèque').hitTestable(), findsOneWidget);
+        expect(router.state.uri.path, '/library');
         expect(tester.takeException(), isNull);
       },
     );

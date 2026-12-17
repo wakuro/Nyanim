@@ -110,6 +110,12 @@ class AppShell extends ConsumerStatefulWidget {
   /// passer dessous.
   static const double barHeight = 68;
   static const double topInset = barHeight + 24;
+  static const double phoneBarHeight = 54;
+
+  static bool isPhone(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return size.width < 600 || (size.height < 500 && size.width < 960);
+  }
 
   @override
   ConsumerState<AppShell> createState() => _AppShellState();
@@ -148,6 +154,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   @override
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).uri.toString();
+    final phone = AppShell.isPhone(context);
 
     return CallbackShortcuts(
       bindings: {
@@ -185,21 +192,189 @@ class _AppShellState extends ConsumerState<AppShell> {
         },
         child: Scaffold(
           backgroundColor: context.palette.canvas,
-          body: Stack(
-            children: [
-              Positioned.fill(
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _onScroll,
-                  child: widget.child,
+          bottomNavigationBar:
+              phone && MediaQuery.viewInsetsOf(context).bottom == 0
+              ? _PhoneTabs(location: location)
+              : null,
+          body: SafeArea(
+            bottom: false,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onScroll,
+                    child: widget.child,
+                  ),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: phone
+                      ? _PhoneHeader(condensed: _condensed)
+                      : _NavBar(condensed: _condensed, location: location),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PhoneHeader extends ConsumerWidget {
+  const _PhoneHeader({required this.condensed});
+  final bool condensed;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    return Container(
+      height: AppShell.phoneBarHeight,
+      padding: const EdgeInsets.only(left: 20, right: 12),
+      decoration: BoxDecoration(
+        color: p.canvas,
+        border: condensed
+            ? Border(bottom: BorderSide(color: p.hairline))
+            : null,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ClayTappable(
+                semanticLabel: 'Nyanim — accueil',
+                hoverLift: 0,
+                onTap: () => context.go('/home'),
+                builder: (_, _, _) => SizedBox(
+                  height: 48,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const BrandMark(width: 36),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            'Nyanim',
+                            style: _wordmarkStyle(context)?.copyWith(
+                              fontSize: 23,
+                              letterSpacing: -.9,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: _NavBar(condensed: _condensed, location: location),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Rechercher',
+            onPressed: () => showSearchOverlay(context),
+            icon: const Icon(Icons.search_rounded, size: 26),
+          ),
+          if (!ref.watch(localOnlyProvider)) const SyncIndicator(),
+          const _AvatarMenu(),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhoneTabs extends StatelessWidget {
+  const _PhoneTabs({required this.location});
+  final String location;
+
+  static const destinations = [
+    NavCategory(
+      'Accueil',
+      '/home',
+      matchPrefix: '/catalog',
+      icon: Icons.home_outlined,
+    ),
+    NavCategory('Explorer', '/browse', icon: Icons.explore_outlined),
+    NavCategory('Planning', '/simulcast', icon: Icons.calendar_month_outlined),
+    NavCategory(
+      'Ma bibliothèque',
+      '/library',
+      shortLabel: 'Bibliothèque',
+      icon: Icons.local_library_outlined,
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border(top: BorderSide(color: p.hairline)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          children: [
+            for (final tab in destinations) Expanded(child: _tab(context, tab)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tab(BuildContext context, NavCategory tab) {
+    final active =
+        tab.isActive(location) ||
+        (tab.location == '/home' && location.startsWith('/home/'));
+    final color = active
+        ? Theme.of(context).colorScheme.primary
+        : context.palette.textMid;
+    final label = 'Navigation : ${tab.label}';
+    return Tooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: Semantics(
+        selected: active,
+        label: label,
+        button: true,
+        child: InkWell(
+          onTap: () => context.go(tab.location),
+          child: ExcludeSemantics(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    active && tab.location == '/home'
+                        ? Icons.home_rounded
+                        : tab.icon,
+                    size: 24,
+                    color: color,
+                  ),
+                  const SizedBox(height: 3),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      tab.shortLabel ?? tab.label,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.25,
+                        letterSpacing: -.2,
+                        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                        color: color,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -605,14 +780,42 @@ MenuStyle _menuStyle(BuildContext context) => MenuStyle(
 class _AvatarMenu extends ConsumerWidget {
   const _AvatarMenu();
 
+  Widget _button(BuildContext context, String label, VoidCallback onPressed) {
+    if (!AppShell.isPhone(context)) {
+      return ClayIconButton(
+        icon: Icons.person_rounded,
+        tooltip: label,
+        onPressed: onPressed,
+      );
+    }
+    final p = context.palette;
+    return IconButton(
+      tooltip: label,
+      onPressed: onPressed,
+      icon: Container(
+        width: 32,
+        height: 32,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: p.surfaceHigh,
+          border: Border.all(
+            color: Theme.of(context).colorScheme.primary,
+            width: 1.5,
+          ),
+        ),
+        child: Icon(
+          Icons.person_rounded,
+          size: 22,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (ref.watch(localOnlyProvider)) {
-      return ClayIconButton(
-        icon: Icons.person_rounded,
-        tooltip: 'Profil local',
-        onPressed: () => context.go('/profile'),
-      );
+      return _button(context, 'Profil local', () => context.go('/profile'));
     }
     final p = context.palette;
 
@@ -652,11 +855,10 @@ class _AvatarMenu extends ConsumerWidget {
           }
         }, danger: true),
       ],
-      builder: (context, controller, _) => ClayIconButton(
-        icon: Icons.person_rounded,
-        tooltip: 'Compte',
-        onPressed: () =>
-            controller.isOpen ? controller.close() : controller.open(),
+      builder: (context, controller, _) => _button(
+        context,
+        'Compte',
+        () => controller.isOpen ? controller.close() : controller.open(),
       ),
     );
   }
