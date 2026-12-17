@@ -14,6 +14,7 @@ import '../../domain/entities/anime.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/simulcast_entry.dart';
 import '../../domain/repositories/catalog_repository.dart';
+import '../../domain/series.dart';
 
 part 'artwork.dart';
 part 'artwork_choices.dart';
@@ -68,14 +69,32 @@ class MetadataClient {
         final data = await _query(
           r'''
       query Seasons($ids: [Int]!) {
-        Page(perPage: 50) { media(id_in: $ids, type: ANIME, isAdult: false, format_in: [TV, TV_SHORT, ONA]) { ...Card } }
+        Page(perPage: 50) {
+          media(id_in: $ids, type: ANIME, isAdult: false, format_in: [TV, TV_SHORT, ONA]) {
+            ...Card
+            relations { edges { relationType node { ...Card } } }
+          }
+        }
       }
     ''',
           {'ids': numbers},
         );
-        return _cards(_rows(data['Page'], 'media'))
-            .where((c) => ids.contains(c.id) && !c.isMovie)
-            .toList();
+        final cards = <String, AnimeCard>{};
+        for (final row in _rows(data['Page'], 'media')) {
+          final card = _card(row);
+          if (card == null ||
+              !ids.contains(card.id) ||
+              !_seasonFormat(row['format'])) {
+            continue;
+          }
+          cards[card.id] = card;
+          // Les suites récentes n'ont pas toujours de numéro TVDB. Conserver
+          // le lien officiel sans leur attribuer un numéro arbitraire.
+          for (final other in _relations(row, card)) {
+            cards.putIfAbsent(other.id, () => other);
+          }
+        }
+        return cards.values.toList();
       });
   List<AnimeCard> related(String id) => _links[id] ?? const [];
 
@@ -584,7 +603,9 @@ class MetadataClient {
     if (search.isEmpty) return const [];
     final cards = await _searches.read(search, () async {
       final data = await _query(_search, {'search': search});
-      return _cards(_rows(data['Page'], 'media'));
+      final rows = _rows(data['Page'], 'media');
+      final groups = _searchGroups(rows);
+      return _cards(rows, groups: groups);
     });
     return cards.toList();
   }
@@ -662,32 +683,8 @@ class MetadataClient {
         (card.status == 'finished' && episodes.isNotEmpty
             ? episodes.length
             : null);
-    final links = <AnimeCard>[];
-    for (final edge in media['relations']?['edges'] ?? const []) {
-      final node = edge?['node'];
-      if (node is! _Json ||
-          node['type'] != 'ANIME' ||
-          node['id'] == anilistId ||
-          ![
-            'PREQUEL',
-            'SEQUEL',
-            'SIDE_STORY',
-            'PARENT',
-            'ALTERNATIVE',
-          ].contains(edge['relationType'])) {
-        continue;
-      }
-      final other = _card(node);
-      if (other == null || other.status == 'not_yet_released') continue;
-      if (!card.isMovie &&
-          (!['PREQUEL', 'SEQUEL'].contains(edge['relationType']) ||
-              !['tv', 'ona'].contains(other.kind))) {
-        continue;
-      }
-      links.add(other);
-    }
     _links.remove(id);
-    _links[id] = links.take(8).toList();
+    _links[id] = _relations(media, card).take(8).toList();
     if (_links.length > 32) _links.remove(_links.keys.first);
     return Anime(
       id: id,
@@ -811,6 +808,7 @@ DateTime? _time(dynamic seconds) =>
     seconds is int ? DateTime.fromMillisecondsSinceEpoch(seconds * 1000) : null;
 int? _positive(dynamic n) => n is int && n > 0 ? n : null;
 bool _seriesType(dynamic value) => value == 'TV' || value == 'ONA';
+bool _seasonFormat(dynamic value) => _seriesType(value) || value == 'TV_SHORT';
 String? _text(dynamic s) =>
     s is String && s.trim().isNotEmpty ? s.trim() : null;
 
@@ -821,16 +819,91 @@ List<_Json> _rows(dynamic page, String field) {
   return (page[field] as List).whereType<_Json>().toList();
 }
 
-List<AnimeCard> _cards(Iterable<_Json> media) {
+Iterable<AnimeCard> _relations(_Json media, AnimeCard card) sync* {
+  final edges = media['relations']?['edges'];
+  if (edges is! List) return;
+  for (final edge in edges.whereType<_Json>()) {
+    final node = edge['node'];
+    final relation = edge['relationType'];
+    if (node is! _Json ||
+        node['type'] != 'ANIME' ||
+        node['id'] == media['id']) {
+      continue;
+    }
+    if (relation != 'PREQUEL' &&
+        relation != 'SEQUEL' &&
+        !(card.isMovie &&
+            const ['SIDE_STORY', 'PARENT', 'ALTERNATIVE'].contains(relation))) {
+      continue;
+    }
+    if (!card.isMovie && !_seasonFormat(node['format'])) continue;
+    final other = _card(node);
+    if (other != null && other.status != 'not_yet_released') yield other;
+  }
+}
+
+// Les relations sont incluses dans la recherche. Seules les séries présentes
+// dans la réponse peuvent former une chaîne, jamais un film ou un hors-série.
+Map<int, String> _searchGroups(List<_Json> rows) {
+  final series = {
+    for (final row in rows)
+      if (_seasonFormat(row['format']) &&
+          row['isAdult'] != true &&
+          row['status'] != 'NOT_YET_RELEASED' &&
+          (row['type'] ?? 'ANIME') == 'ANIME')
+        if (_positive(row['id']) case final id?) id: row,
+  };
+  final links = <int, Set<int>>{};
+  for (final entry in series.entries) {
+    final edges = entry.value['relations']?['edges'];
+    if (edges is! List) continue;
+    for (final edge in edges.whereType<_Json>()) {
+      final relation = edge['relationType'];
+      if (relation != 'SEQUEL' && relation != 'PREQUEL') continue;
+      final other = _positive(edge['node']?['id']);
+      if (other == null || !series.containsKey(other)) continue;
+      (links[entry.key] ??= {}).add(other);
+      (links[other] ??= {}).add(entry.key);
+    }
+  }
+  final groups = <int, String>{};
+  final seen = <int>{};
+  for (final start in links.keys) {
+    if (seen.contains(start)) continue;
+    final component = <int>[];
+    final queue = [start];
+    while (queue.isNotEmpty) {
+      final id = queue.removeLast();
+      if (!seen.add(id)) continue;
+      component.add(id);
+      queue.addAll(links[id]!);
+    }
+    final anchors = {
+      for (final id in component)
+        if (seriesPart('anilist:$id') case final part?) part.ids.first,
+    };
+    if (anchors.length > 1) continue;
+    final key = anchors.firstOrNull ?? 'anilist:$start';
+    for (final id in component) {
+      groups[id] = key;
+    }
+  }
+  return groups;
+}
+
+List<AnimeCard> _cards(
+  Iterable<_Json> media, {
+  Map<int, String> groups = const {},
+}) {
   final seen = <String>{};
   return media
-      .map(_card)
+      .map((row) => _card(row, searchGroup: groups[row['id']]))
       .whereType<AnimeCard>()
       .where((card) => seen.add(card.id))
       .toList();
 }
 
-AnimeCard? _card(_Json media) {
+AnimeCard? _card(_Json media, {String? searchGroup}) {
   final id = _positive(media['id']);
   if (id == null ||
       (media['type'] != null && media['type'] != 'ANIME') ||
@@ -855,6 +928,7 @@ AnimeCard? _card(_Json media) {
   final score = _positive(media['averageScore']);
   return AnimeCard(
     id: 'anilist:$id',
+    searchGroup: searchGroup,
     canonicalTitle: canonical,
     titleRomaji: romaji,
     titleEnglish: english,
@@ -1016,7 +1090,10 @@ query Home($year: Int!, $season: MediaSeason!, $now: Int!, $since: Int!) {
 const _search = r'''
 query Search($search: String!) {
   Page(perPage: 30) {
-    media(type: ANIME, isAdult: false, format_not: MUSIC, search: $search, sort: SEARCH_MATCH) { ...Card }
+    media(type: ANIME, isAdult: false, format_not: MUSIC, search: $search, sort: SEARCH_MATCH) {
+      ...Card
+      relations { edges { relationType node { id } } }
+    }
   }
 }
 ''';

@@ -1,5 +1,11 @@
 # Versions de Nyanim
 
+## 0.6.1 bêta
+
+- La recherche affiche les fiches dès la réponse d’AniList. Tu peux les ouvrir pendant la vérification des sources VOSTFR.
+- Le menu des saisons affiche les saisons identifiées même quand les épisodes sont encore en cours de recherche. Les liens d’AniList complètent les saisons et parties absentes de l’index local.
+- La recherche regroupe les saisons reliées et garde les séries dérivées séparées. Une recherche précise ouvre la saison demandée.
+
 ## 0.6.0 bêta
 
 - Au générique, le lecteur propose la suite de la série ou le prochain titre de « À suivre » si l’épisode y figurait. Un refus coupe l’enchaînement et laisse une suggestion similaire. À la fin de la vidéo, retour à l’accueil.

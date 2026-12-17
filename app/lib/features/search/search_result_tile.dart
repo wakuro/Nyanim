@@ -17,11 +17,13 @@ class SearchResultTile extends ConsumerWidget {
     required this.opening,
     required this.failed,
     required this.onOpen,
+    this.checking = false,
     this.focusNode,
   });
 
   final SearchHit hit;
   final bool opening;
+  final bool checking;
   final bool failed;
   final VoidCallback? onOpen;
   final FocusNode? focusNode;
@@ -29,7 +31,7 @@ class SearchResultTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final card = hit.toCard();
-    if (hit.isCatalogued && publicWork(card.id)) {
+    if (!checking && hit.isCatalogued && publicWork(card.id)) {
       ref.watch(cardArtworkProvider(card.id));
     }
     final p = context.palette;
@@ -38,6 +40,7 @@ class SearchResultTile extends ConsumerWidget {
       kindLabel(card.kind),
       if (hit.year != null) '${hit.year}',
       if (!hit.isCatalogued) 'À importer',
+      if (checking) 'VOSTFR en cours de vérification',
     ].join(' · ');
     final row = Material(
       type: MaterialType.transparency,

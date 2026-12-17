@@ -139,6 +139,190 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets(
+    'JoJo propose tout le découpage depuis Golden Wind sans attendre les sources',
+    (t) async {
+      const id = 'anilist:102883';
+      await render(
+        t,
+        start: id,
+        extra: [
+          animeDetailProvider(id).overrideWith(
+            (_) async => const Anime(
+              id: id,
+              canonicalTitle: 'Golden Wind',
+              kind: 'tv',
+              status: 'finished',
+              episodes: [
+                Episode(id: '$id:s1:e1', seasonNumber: 1, episodeNumber: 1),
+              ],
+            ),
+          ),
+          cachedCardProvider(id).overrideWith((_) => Stream.value(null)),
+          animeStateProvider(id).overrideWith((_) => Stream.value(null)),
+          animeEpisodeProgressProvider(id)
+              .overrideWith((_) => Stream.value({})),
+          relatedProvider(id).overrideWith(
+            (_) async => const [
+              AnimeCard(
+                id: 'anilist:131942',
+                canonicalTitle: 'Stone Ocean',
+                kind: 'ona',
+                status: 'finished',
+              ),
+            ],
+          ),
+        ],
+      );
+      await t.tap(find.text('Saison 4'));
+      await t.pumpAndSettle();
+      for (final label in [
+        'Saison 1',
+        'Saison 2 · Partie 1',
+        'Saison 2 · Partie 2',
+        'Saison 3',
+        'Saison 5 · Partie 1',
+        'Saison 5 · Partie 2',
+        'Saison 6',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'une suite sans numéro TVDB permet de revenir à la première saison',
+    (t) async {
+      const id = 'anilist:210482';
+      const first = 'anilist:14719';
+      await render(
+        t,
+        start: id,
+        extra: [
+          for (final key in [id, first]) ...[
+            animeDetailProvider(key).overrideWith(
+              (_) async => Anime(
+                id: key,
+                canonicalTitle: key == first ? 'JoJo' : 'Steel Ball Run',
+                kind: 'tv',
+                status: 'finished',
+                episodes: [
+                  Episode(
+                    id: '$key:s1:e1',
+                    seasonNumber: 1,
+                    episodeNumber: 1,
+                    titleFr: 'Premier $key',
+                  ),
+                ],
+              ),
+            ),
+            cachedCardProvider(key).overrideWith((_) => Stream.value(null)),
+            animeStateProvider(key).overrideWith((_) => Stream.value(null)),
+            animeEpisodeProgressProvider(key)
+                .overrideWith((_) => Stream.value({})),
+          ],
+          relatedProvider(id).overrideWith(
+            (_) async => const [
+              AnimeCard(
+                id: 'anilist:190327',
+                canonicalTitle: 'Steel Ball Run 1',
+                kind: 'ona',
+                status: 'finished',
+              ),
+            ],
+          ),
+        ],
+      );
+      await t.tap(find.text('Steel Ball Run').last);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Saison 1'));
+      await t.pumpAndSettle();
+      expect(find.text('1. Premier $first'), findsOneWidget);
+    },
+  );
+
+  for (final (name, last, first, label, target) in [
+    ('Tsurune', 153841, 100402, 'Saison 2', 'Saison 1'),
+    ('ARIA', 3297, 477, 'Saison 3', 'Saison 1'),
+    (
+      'Kono Oto Tomare!',
+      108891,
+      103302,
+      'Saison 1 · Partie 2',
+      'Saison 1 · Partie 1',
+    ),
+    ('Shadows House', 139093, 125038, 'Saison 2', 'Saison 1'),
+    ('Teekyuu', 98566, 15125, 'Saison 9', 'Saison 1'),
+  ]) {
+    testWidgets(
+      '$name : depuis la dernière fiche, ouvrir la première et lire son épisode',
+      (t) async {
+        final start = 'anilist:$last';
+        final end = 'anilist:$first';
+        await render(
+          t,
+          start: start,
+          extra: [
+            for (final id in [start, end]) ...[
+              animeDetailProvider(id).overrideWith(
+                (_) async => Anime(
+                  id: id,
+                  canonicalTitle: name,
+                  kind: 'tv',
+                  status: 'finished',
+                  episodes: [
+                    Episode(
+                      id: '$id:s1:e1',
+                      seasonNumber: 1,
+                      episodeNumber: 1,
+                      titleFr: 'Début $id',
+                    ),
+                  ],
+                ),
+              ),
+              cachedCardProvider(id).overrideWith((_) => Stream.value(null)),
+              animeStateProvider(id).overrideWith((_) => Stream.value(null)),
+              animeEpisodeProgressProvider(id)
+                  .overrideWith((_) => Stream.value({})),
+              relatedProvider(id).overrideWith(
+                (_) async => [
+                  if (name == 'Teekyuu')
+                    for (final (n, key) in [
+                      18121,
+                      20444,
+                      20833,
+                      21136,
+                      21301,
+                      21513,
+                      21896,
+                    ].indexed)
+                      AnimeCard(
+                        id: 'anilist:$key',
+                        canonicalTitle: 'Teekyuu ${n + 2}',
+                        kind: 'tv',
+                        status: 'finished',
+                      ),
+                ],
+              ),
+            ],
+          ],
+        );
+        await t.tap(find.text(label));
+        await t.pumpAndSettle();
+        if (name == 'Teekyuu') {
+          for (var season = 1; season < 9; season++) {
+            expect(find.text('Saison $season'), findsOneWidget);
+          }
+        }
+        await t.tap(find.text(target));
+        await t.pumpAndSettle();
+        await t.tap(find.text('1. Début $end'));
+        await t.pumpAndSettle();
+        expect(find.text('/player/$end:s1:e1?animeId=$end'), findsOneWidget);
+      },
+    );
+  }
+
   testWidgets('Frieren change de saison dans la fiche et lit le bon épisode', (
     t,
   ) async {

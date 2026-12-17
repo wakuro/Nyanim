@@ -62,7 +62,8 @@ final relatedProvider = FutureProvider.autoDispose
       final repo = ref.watch(catalogRepositoryProvider);
       ref.watch(searchRevisionProvider);
       if (repo is! LocalCatalog) return [];
-      return repo.related(id);
+      final kind = ref.watch(recentDetailsProvider)[id]?.kind;
+      return repo.related(id, movie: isMovieKind(kind ?? ''));
     });
 
 final seasonStartsProvider = FutureProvider.autoDispose

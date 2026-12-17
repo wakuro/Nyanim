@@ -25,10 +25,17 @@ void main() {
     final repo = app.read(catalogRepositoryProvider) as LocalCatalog;
     final query = Platform.environment['NYANIM_QUERY'] ?? 'Frieren';
     final clock = Stopwatch()..start();
+    final preview = repo
+        .watchSearchPage(query)
+        .firstWhere((page) => page.cards.isNotEmpty);
     final first = repo
         .watchSearchCards(query)
         .firstWhere((items) => items.isNotEmpty, orElse: () => []);
     final all = repo.searchEverywhere(query);
+    final page = await preview;
+    debugPrint(
+      'Palette ${clock.elapsedMilliseconds} ms, ${page.cards.length} fiches',
+    );
     final items = await first;
     debugPrint(
       'Première réponse ${clock.elapsedMilliseconds} ms, ${items.length} fiches',

@@ -143,6 +143,7 @@ class TitleSearch {
     List<SearchHit> remote,
     SearchKind kind, {
     Set<String> catalogMatches = const {},
+    Map<String, String> searchGroups = const {},
     TitleIndex? index,
   }) {
     final normalize = index?._lookup ?? _Title.new;
@@ -254,7 +255,11 @@ class TitleSearch {
     }
     return distinctSeries(
       buckets.expand((bucket) => bucket),
-      (hit) => hit.animeId ?? hit.toCard().id,
+      (hit) =>
+          searchGroups[hit.animeId] ??
+          cache[hit.animeId]?.searchGroup ??
+          hit.animeId ??
+          hit.toCard().id,
     ).take(24).toList();
   }
 }

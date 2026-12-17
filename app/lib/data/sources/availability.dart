@@ -107,37 +107,39 @@ extension CatalogAvailability on LocalCatalog {
     return null;
   }
 
-  Future<List<AnimeCard>> related(String id) async {
+  Future<List<AnimeCard>> related(String id, {bool movie = false}) async {
     if (store.db.isClosing) return [];
     final links = metadata.related(id);
     final part = seriesPart(id);
     if (links.isEmpty && part == null) return [];
-    final saved = await confirmedIds();
-    if ((await settings.getPreferences()).valueOrNull?.dataSaver == true) {
+    final saver =
+        (await settings.getPreferences()).valueOrNull?.dataSaver == true;
+    if (movie || !id.startsWith('anilist:')) {
+      if (!saver) return _verified(links);
+      final saved = await confirmedIds();
       return links.where((c) => saved.contains(c.id)).toList();
     }
-    if (part == null) return _verified(links);
-    final missing = part.ids
-        .where(
-          (key) =>
-              key != id &&
-              !saved.contains(key) &&
-              !links.any((c) => c.id == key),
-        )
-        .toList();
-    final extra = missing.isEmpty
-        ? null
-        : await _optional(() => metadata.seriesMembers(missing));
-    if (store.db.isClosing) return [];
-    return _verified(
-      [...links, ...?extra],
-      onPartial: (cards) async {
-        final seasons = cards.where((c) => part.ids.contains(c.id)).toList();
-        if (seasons.isNotEmpty && !store.db.isClosing) {
-          await cache.upsertCards(seasons, fromSearch: true);
-        }
-      },
-    );
+    // La navigation suit les relations AniList. La fiche sélectionnée prépare
+    // ses propres épisodes, sans attendre les sources de toutes les saisons.
+    final cards = {for (final c in links) c.id: c};
+    final visited = <String>{};
+    for (var pass = 0; !saver && pass < 3 && !store.db.isClosing; pass++) {
+      final anchor = seriesAnchor(id, cards.values);
+      final targets = <String>{
+        ...?anchor?.ids,
+        if (anchor == null || pass > 0) ...cards.keys,
+      }..removeAll(visited);
+      if (targets.isEmpty) break;
+      final batch = targets.take(50).toList()..sort();
+      visited.addAll(batch);
+      final extra = await _optional(() => metadata.seriesMembers(batch));
+      if (extra == null) break;
+      for (final c in extra) {
+        if (c.status != 'not_yet_released' && !c.isMovie) cards[c.id] = c;
+      }
+    }
+    cards.remove(id);
+    return cards.values.toList();
   }
 
   Future<List<VostfrProof>> _proofs() async {

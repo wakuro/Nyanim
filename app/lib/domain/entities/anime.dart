@@ -57,6 +57,7 @@ String watchStatusToWire(WatchStatus status) => switch (status) {
 class AnimeCard {
   const AnimeCard({
     required this.id,
+    this.searchGroup,
     required this.canonicalTitle,
     required this.kind,
     required this.status,
@@ -80,6 +81,9 @@ class AnimeCard {
   });
 
   final String id;
+
+  /// Regroupement temporaire de la réponse de recherche, sans persistance.
+  final String? searchGroup;
   final String canonicalTitle;
   final String? titleRomaji;
   final String? titleEnglish;

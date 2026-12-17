@@ -66,22 +66,43 @@ Future<T?> _optional<T>(Future<T> Function() work) async {
   }
 }
 
+typedef SearchPage = ({List<AnimeCard> cards, Set<String> pending});
+
 class _SearchRequest {
   final first = Completer<Result<List<AnimeCard>, AppFailure>>();
   late final Future<Result<List<SearchHit>, AppFailure>> all;
   final _cards = <String, AnimeCard>{};
-  final updates = StreamController<List<AnimeCard>>.broadcast();
+  final _preview = <String, AnimeCard>{};
+  final updates = StreamController<SearchPage>.broadcast();
+
+  SearchPage get page => (
+    cards: [..._cards.values, ..._preview.values],
+    pending: _preview.keys.toSet(),
+  );
+
+  // Seule la palette peut afficher les métadonnées avant la preuve VOSTFR.
+  void preview(Iterable<AnimeCard> candidates) {
+    final before = _preview.length;
+    for (final c in candidates) {
+      if (c.id.startsWith('anilist:') &&
+          c.status != 'not_yet_released' &&
+          !_cards.containsKey(c.id)) {
+        _preview[c.id] = c;
+      }
+    }
+    if (_preview.length != before) updates.add(page);
+  }
 
   Future<void> publish(List<AnimeCard> cards) async {
     if (updates.isClosed || cards.isEmpty) return;
     final before = _cards.length;
     for (final card in cards) {
+      _preview.remove(card.id);
       _cards[card.id] = card;
     }
     if (before == _cards.length) return;
-    final snapshot = _cards.values.toList();
-    if (!first.isCompleted) first.complete(Result.ok(snapshot));
-    updates.add(snapshot);
+    if (!first.isCompleted) first.complete(Result.ok(_cards.values.toList()));
+    updates.add(page);
   }
 }
 
@@ -322,15 +343,40 @@ class LocalCatalog
   /// Abonnement à la même recherche que [searchEverywhere]. Rejouer les
   /// cartes déjà reçues si la palette se rouvre pendant les vérifications.
   Stream<List<AnimeCard>> watchSearchCards(String query) =>
-      Stream<List<AnimeCard>>.multi((out) {
+      watchSearchPage(query)
+          .where(
+            (page) =>
+                page.pending.isEmpty || page.cards.length > page.pending.length,
+          )
+          .map(
+            (page) =>
+                page.cards.where((c) => !page.pending.contains(c.id)).toList(),
+          );
+
+  Stream<SearchPage> watchSearchPage(String query) =>
+      Stream<SearchPage>.multi((out) {
         final request = _request(query);
-        if (request._cards.isNotEmpty) out.add(request._cards.values.toList());
+        if (request._cards.isNotEmpty || request._preview.isNotEmpty) {
+          out.add(request.page);
+        }
         final sub = request.updates.stream.listen(out.add, onDone: out.close);
         out.onCancel = sub.cancel;
-      }).asyncMap((cards) async {
-        if (store.db.isClosing || cards.isEmpty) return <AnimeCard>[];
+      }).asyncMap((page) async {
+        if (store.db.isClosing || page.cards.isEmpty) {
+          return (cards: <AnimeCard>[], pending: <String>{});
+        }
+        final preview =
+            page.pending.isNotEmpty &&
+            (await store.all()).any((p) => p.isNyaa && p.active);
+        if (preview && page.cards.length == page.pending.length) return page;
         final visible = await confirmedIds();
-        return cards.where((c) => visible.contains(c.id)).toList();
+        final pending = preview ? page.pending.difference(visible) : <String>{};
+        return (
+          cards: page.cards
+              .where((c) => visible.contains(c.id) || pending.contains(c.id))
+              .toList(),
+          pending: pending,
+        );
       });
 
   _SearchRequest _request(String query) {
@@ -342,11 +388,12 @@ class LocalCatalog
             final cards = result.map(
               (hits) => [
                 for (final hit in hits)
-                  if (hit.isCatalogued) hit.toCard(),
+                  if (hit.isCatalogued)
+                    request._cards[hit.animeId] ?? hit.toCard(),
               ],
             );
             if (!request.first.isCompleted) request.first.complete(cards);
-            request.updates.add(cards.valueOrNull ?? []);
+            request.updates.add((cards: cards.valueOrNull ?? [], pending: {}));
             return result;
           })
           .whenComplete(() {
@@ -443,6 +490,7 @@ class LocalCatalog
     final search = TitleSearch(query);
     Future<List<AnimeCard>> verify(Iterable<AnimeCard> candidates) async {
       if (store.db.isClosing) return [];
+      request.preview(candidates);
       final cards = await _verified(
         candidates,
         interactive: true,

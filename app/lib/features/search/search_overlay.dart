@@ -189,7 +189,8 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
     final catalog = ready || ref.exists(quick) ? ref.watch(quick) : null;
     final local = index.asData?.value ?? const <String, AnimeCard>{};
     final titles = ref.watch(titleIndexProvider);
-    final cards = catalog?.asData?.value ?? const <AnimeCard>[];
+    final page = catalog?.asData?.value;
+    final cards = page?.cards ?? const <AnimeCard>[];
     final hits = _query.isEmpty
         ? const <SearchHit>[]
         : TitleSearch(_query).results(
@@ -199,6 +200,10 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
             results?.asData?.value ?? const [],
             _kind,
             catalogMatches: {for (final card in cards) card.id},
+            searchGroups: {
+              for (final card in cards)
+                if (card.searchGroup case final group?) card.id: group,
+            },
             index: titles,
           );
     // Quand le serveur complète le cache, le focus suit l’œuvre et non
@@ -359,7 +364,7 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
   Widget _body(
     List<SearchHit> hits,
     AsyncValue<List<SearchHit>>? results,
-    AsyncValue<List<AnimeCard>>? catalog,
+    AsyncValue<SearchPage>? catalog,
     AsyncValue<Map<String, AnimeCard>> cache,
     int revision,
     bool compact,
@@ -373,7 +378,8 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
             results.isLoading ||
             catalog == null ||
             catalog.isLoading);
-    final hasCatalog = catalog?.asData?.value.isNotEmpty ?? false;
+    final page = catalog?.asData?.value;
+    final hasCatalog = page?.cards.isNotEmpty ?? false;
     final serverFailed = results?.hasError == true && !loading;
     final cacheFailed = cache.hasError && !cache.isLoading;
     void retry() {
@@ -492,6 +498,9 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
           },
           child: SearchResultTile(
             hit: hit,
+            checking:
+                page?.pending.contains(hit.animeId) == true &&
+                cache.asData?.value.containsKey(hit.animeId) != true,
             focusNode: _rows[_rowId(hit)],
             opening: _sameImport(_opening, hit),
             failed: _sameImport(_failed, hit),
@@ -532,15 +541,18 @@ void _retainSearch(Ref ref) {
 }
 
 final _catalogResultsProvider = StreamProvider.autoDispose
-    .family<List<AnimeCard>, String>((ref, q) {
+    .family<SearchPage, String>((ref, q) {
       _retainSearch(ref);
       final repo = ref.watch(catalogRepositoryProvider);
-      if (repo is LocalCatalog) return repo.watchSearchCards(q);
+      if (repo is LocalCatalog) return repo.watchSearchPage(q);
       return repo
           .search(q)
           .asStream()
           .map(
-            (result) => result.when(ok: (cards) => cards, err: (e) => throw e),
+            (result) => result.when(
+              ok: (cards) => (cards: cards, pending: <String>{}),
+              err: (e) => throw e,
+            ),
           );
     });
 

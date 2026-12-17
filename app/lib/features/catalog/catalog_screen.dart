@@ -254,12 +254,16 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
         ? ref.watch(relatedProvider(widget.animeId)).valueOrNull ??
               const <AnimeCard>[]
         : const <AnimeCard>[];
-    final part = isMovie ? null : seriesPart(widget.animeId);
+    final choices =
+        isMovie || widget.autoplay || !widget.animeId.startsWith('anilist:')
+        ? const <SeasonChoice>[]
+        : seasonChoices(widget.animeId, title, related);
+    final part = choices.isEmpty ? null : seriesAnchor(widget.animeId, related);
     final siblings = <String, AnimeCard>{
       if (part != null && !widget.autoplay)
         ...ref.watch(seriesCardsProvider(part.ids.first)),
       for (final card in related)
-        if (part != null && part.ids.contains(card.id)) card.id: card,
+        if (choices.any((choice) => choice.id == card.id)) card.id: card,
     };
     final links = seriesCards(
       related.where((card) => !siblings.containsKey(card.id)),
@@ -412,21 +416,19 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
       );
     }
 
-    final seriesSelector = part == null || widget.autoplay
+    final seriesSelector = choices.length < 2
         ? null
         : _SeasonSelector(
             portrait: portrait,
-            active: part.index,
+            active: choices.indexWhere((choice) => choice.id == widget.animeId),
             seasons: [
-              for (final (index, id) in part.ids.indexed)
-                if (id == widget.animeId || siblings.containsKey(id))
-                  AnimeSeasonInfo(
-                    seasonNumber: index,
-                    title: seriesPart(id)!.label,
-                  ),
+              // L'identifiant de la saison suffit pour ouvrir sa fiche, même
+              // si les affiches ou les sources n'ont pas encore répondu.
+              for (final (index, choice) in choices.indexed)
+                AnimeSeasonInfo(seasonNumber: index, title: choice.label),
             ],
             onSelected: (n) {
-              final id = part.ids[n];
+              final id = choices[n].id;
               if (id != widget.animeId) {
                 context.replace('/catalog/$id', extra: siblings[id]);
               }
@@ -539,7 +541,9 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                   else if (episodes.isNotEmpty)
                     Text(
                       ranges.isEmpty
-                          ? '${episodes.length} disponible${episodes.length > 1 ? 's' : ''}'
+                          ? public
+                                ? '${episodes.length} épisode${episodes.length > 1 ? 's' : ''}'
+                                : '${episodes.length} disponible${episodes.length > 1 ? 's' : ''}'
                           : '${seasonEpisodes.length} épisodes au total',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),

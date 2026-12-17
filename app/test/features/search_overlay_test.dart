@@ -4,6 +4,7 @@ import 'package:anima/core/di/providers.dart';
 import 'package:anima/core/result.dart';
 import 'package:anima/core/theme/app_theme.dart';
 import 'package:anima/core/theme/appearance_controller.dart';
+import 'package:anima/data/sources/local_catalog.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/browse/browse_screen.dart';
@@ -19,6 +20,8 @@ import 'package:go_router/go_router.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _Depot extends Mock implements CatalogRepository {}
+
+class _LocalDepot extends Mock implements LocalCatalog {}
 
 final _liste = find.byWidgetPredicate(
   (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
@@ -48,7 +51,7 @@ const _cache = AnimeCard(
 
 Future<FocusNode> _ouvrir(
   WidgetTester tester,
-  _Depot depot, {
+  CatalogRepository depot, {
   bool compact = false,
   bool reduire = false,
   ColorPalette palette = ColorPalette.plum,
@@ -130,6 +133,33 @@ void main() {
         .thenAnswer((_) async => const Result.ok([]));
     when(() => depot.searchEverywhere('Nana'))
         .thenAnswer((_) async => const Result.ok([_serie, _film]));
+  });
+
+  testWidgets('la fiche reste ouvrable pendant la recherche VOSTFR', (t) async {
+    final local = _LocalDepot();
+    const card = AnimeCard(
+      id: 'anilist:115230',
+      canonicalTitle: 'Kami no Tou',
+      titleEnglish: 'Tower of God',
+      kind: 'tv',
+      status: 'finished',
+    );
+    final done = Completer<Result<List<SearchHit>, AppFailure>>();
+    when(() => local.searchEverywhere('Tower of God'))
+        .thenAnswer((_) => done.future);
+    when(() => local.watchSearchPage('Tower of God'))
+        .thenAnswer((_) => Stream.value((cards: [card], pending: {card.id})));
+    await _ouvrir(t, local);
+    await _chercher(t, 'Tower of God');
+    expect(
+      find.textContaining('VOSTFR en cours de vérification'),
+      findsOneWidget,
+    );
+    await t.tap(find.text('Kami no Tou'));
+    await t.pumpAndSettle();
+    expect(find.text('Fiche ${card.id}'), findsOneWidget);
+    done.complete(const Result.ok([]));
+    await t.pumpAndSettle();
   });
 
   testWidgets(

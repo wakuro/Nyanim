@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:anima/data/sources/metadata.dart';
+import 'package:anima/domain/title_search.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -86,6 +87,99 @@ Future<Uint8List> _png(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Teekyuu regroupe les suites sans absorber la série dérivée', () async {
+    const ids = [15125, 18121, 20444, 20833, 21136, 21301, 21513, 21896, 98566];
+    final client = _client(
+      (_) => {
+        'data': {
+          'Page': {
+            'media': [
+              for (final (i, id) in ids.indexed)
+                {
+                  ..._series,
+                  'id': id,
+                  'format': 'TV_SHORT',
+                  'title': {'romaji': i == 0 ? 'Teekyuu' : 'Teekyuu ${i + 1}'},
+                  'relations': {
+                    'edges': [
+                      if (i > 0)
+                        {
+                          'relationType': 'PREQUEL',
+                          'node': {'id': ids[i - 1]},
+                        },
+                      if (i == 0)
+                        {
+                          'relationType': 'SPIN_OFF',
+                          'node': {'id': 21079},
+                        },
+                    ],
+                  },
+                },
+              {
+                ..._series,
+                'id': 21079,
+                'title': {'romaji': 'Teekyuu Spin-off'},
+              },
+            ],
+          },
+        },
+      },
+    );
+    final items = await client.search('Teekyuu');
+    expect(items, hasLength(10));
+    final cards = {for (final card in items) card.id: card};
+    final hits = TitleSearch('Teekyuu').results(cards, [], SearchKind.all);
+    expect(hits.map((h) => h.animeId), ['anilist:15125', 'anilist:21079']);
+    expect(
+      TitleSearch('Teekyuu 6').results(cards, [], SearchKind.all).first.animeId,
+      'anilist:21301',
+    );
+  });
+
+  test(
+    'la dernière saison identifiée apporte ses nouvelles suites TV et ONA',
+    () async {
+      Map<String, dynamic> link(int id, String relation, String format) => {
+        'relationType': relation,
+        'node': {..._series, 'type': 'ANIME', 'format': format, 'id': id},
+      };
+      final client = _client(
+        (_) => {
+          'data': {
+            'Page': {
+              'media': [
+                {
+                  ..._series,
+                  'id': 190327,
+                  'format': 'ONA',
+                  'relations': {
+                    'edges': [
+                      link(210482, 'SEQUEL', 'ONA'),
+                      link(210482, 'SEQUEL', 'ONA'),
+                      link(5, 'SIDE_STORY', 'TV'),
+                      link(6, 'SEQUEL', 'MOVIE'),
+                      link(7, 'SEQUEL', 'OVA'),
+                      link(8, 'ALTERNATIVE', 'TV'),
+                    ],
+                  },
+                },
+                {
+                  ..._series,
+                  'id': 33,
+                  'relations': {
+                    'edges': [link(34, 'SEQUEL', 'TV')],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      );
+      final members = await client.seriesMembers(['anilist:190327']);
+      expect(members.map((c) => c.id), ['anilist:190327', 'anilist:210482']);
+    },
+  );
 
   group('Fool Night', () {
     const id = 'anilist:213457';

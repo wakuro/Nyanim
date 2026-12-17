@@ -35,6 +35,61 @@ Map<String, SeriesPart> _buildIndex() {
 SeriesPart? seriesPart(String id) => _parts[id];
 String seriesKey(String id) => _parts[id]?.ids.first ?? id;
 
+/// Une suite récente peut pointer vers une série déjà indexée. Ne pas choisir
+/// entre deux groupes concurrents sur la seule base de leur titre.
+SeriesPart? seriesAnchor(String id, Iterable<AnimeCard> related) {
+  final current = seriesPart(id);
+  if (current != null) return current;
+  final groups = {
+    for (final c in related)
+      if (_parts.containsKey(c.id)) seriesKey(c.id),
+  };
+  return groups.length == 1 ? seriesPart(groups.single) : null;
+}
+
+typedef SeasonChoice = ({String id, String label});
+
+/// Les liens supplémentaires ne modifient ni la clé de suivi ni l'autoplay.
+List<SeasonChoice> seasonChoices(
+  String id,
+  String title,
+  List<AnimeCard> related,
+) {
+  final anchor = seriesAnchor(id, related);
+  final indexed = anchor?.ids ?? const <String>[];
+  final labels = <String, String>{
+    for (final c in related)
+      if (seriesPart(c.id) == null && !c.isMovie) c.id: c.displayTitle,
+    if (!indexed.contains(id)) id: title,
+  };
+  final result = <SeasonChoice>[];
+  // Un numéro explicite peut combler un trou entre deux saisons connues.
+  // Une partie ou une suite non numérotée garde son titre officiel.
+  final suffix = RegExp(
+    r'\s+(?:(?:season|saison)\s+)?([1-9]\d?)$',
+    caseSensitive: false,
+  );
+  var previous = 0;
+  for (final key in indexed) {
+    final part = seriesPart(key)!;
+    for (var n = previous + 1; n < part.season; n++) {
+      final matches = labels.keys
+          .where((key) => suffix.firstMatch(labels[key]!)?[1] == '$n')
+          .toList();
+      if (matches.length == 1) {
+        result.add((id: matches.single, label: 'Saison $n'));
+        labels.remove(matches.single);
+      }
+    }
+    result.add((id: key, label: part.label));
+    previous = part.season;
+  }
+  for (final entry in labels.entries) {
+    result.add((id: entry.key, label: entry.value));
+  }
+  return result;
+}
+
 /// L'ordre vient du contexte (pertinence, sortie, dernière reprise…).
 List<T> distinctSeries<T>(Iterable<T> items, String Function(T) id) {
   final seen = <String>{};

@@ -1288,6 +1288,89 @@ void main() {
       }
     },
   );
+  test('une suite hors index retrouve les anciennes saisons malgré une absence de sources', () async {
+    final catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
+    const current = 'anilist:210482';
+    const start = AnimeCard(
+      id: 'anilist:14719',
+      canonicalTitle: 'JoJo',
+      kind: 'tv',
+      status: 'finished',
+    );
+    const previous = AnimeCard(
+      id: 'anilist:190327',
+      canonicalTitle: 'Steel Ball Run',
+      kind: 'ona',
+      status: 'finished',
+    );
+    when(() => metadata.related(current)).thenReturn([previous]);
+    when(() => metadata.seriesMembers(any())).thenAnswer(
+      (_) async => [
+        start,
+        previous,
+        const AnimeCard(
+          id: current,
+          canonicalTitle: 'Suite',
+          kind: 'ona',
+          status: 'finished',
+        ),
+      ],
+    );
+    when(() => nyaa.available(any(), any())).thenAnswer((_) async => {});
+    final links = await catalog.related(current);
+    expect(links.map((c) => c.id), unorderedEquals([start.id, previous.id]));
+    expect(await catalog.confirmedIds(), isEmpty);
+  });
+
+  test(
+    'Tower of God apparaît pendant la vérification, sans créer de preuve',
+    () async {
+      const tower = AnimeCard(
+        id: 'anilist:115230',
+        canonicalTitle: 'Kami no Tou',
+        titleEnglish: 'Tower of God',
+        kind: 'tv',
+        status: 'finished',
+      );
+      const future = AnimeCard(
+        id: 'anilist:2',
+        canonicalTitle: 'Tour',
+        kind: 'tv',
+        status: 'not_yet_released',
+      );
+      final catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
+      final pending = Completer<Set<String>>();
+      final started = Completer<void>();
+      when(() => metadata.search('Tower of God'))
+          .thenAnswer((_) async => [tower, future]);
+      when(() => metadata.search('tower')).thenAnswer((_) async => []);
+      when(() => metadata.search('god')).thenAnswer((_) async => []);
+      when(() => nyaa.discover(any())).thenAnswer((_) async => []);
+      when(() => nyaa.available(any(), any())).thenAnswer((_) {
+        started.complete();
+        return pending.future;
+      });
+      final stream = StreamIterator(catalog.watchSearchPage('Tower of God'));
+      final next = stream.moveNext();
+      final all = catalog.searchEverywhere('Tower of God');
+      try {
+        await started.future.timeout(const Duration(seconds: 2));
+        expect(await next.timeout(const Duration(seconds: 1)), isTrue);
+        expect(stream.current.cards.map((c) => c.id), [tower.id]);
+        expect(stream.current.pending, {tower.id});
+        expect(await catalog.confirmedIds(), isEmpty);
+        expect(await catalog.watchBrowseIndex().first, isEmpty);
+      } finally {
+        pending.complete({});
+        await all;
+      }
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current.cards, isEmpty);
+      await stream.cancel();
+      expect((await all).valueOrNull, isEmpty);
+      verify(() => metadata.search('Tower of God')).called(1);
+    },
+  );
   test(
     'une preuve connue répond avant la vérification des autres résultats',
     () async {
