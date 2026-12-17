@@ -64,7 +64,9 @@ Internet est nécessaire pour consulter les nouveautés et lancer une vidéo. La
 
 <img src="docs/images/galerie-mobile.jpg" width="290" alt="Accueil de Nyanim sur téléphone : galerie d’affiches avec Frieren au centre et navigation en bas">
 
-Sur téléphone, balaie les affiches ou touche celle d’à côté pour la centrer. Touche l’affiche centrale pour ouvrir la fiche. Un appui long sur **Ma liste** permet de changer le statut ou d’ajouter un favori. Les onglets **Accueil**, **Explorer**, **Planning** et **Bibliothèque** restent en bas de l’écran.
+Sur l’accueil, le logo, la recherche et le profil restent en haut de l’écran quand tu fais défiler les rangées. Les onglets **Accueil**, **Explorer**, **Planning** et **Bibliothèque** restent en bas.
+
+Balaie les affiches ou touche celle d’à côté pour la centrer. Touche l’affiche centrale pour ouvrir la fiche. Un appui long sur **Ma liste** permet de changer le statut ou d’ajouter un favori.
 
 Depuis la fiche, fais défiler les épisodes de la saison. Dans **Explorer**, filtre par genre ou par format. Le **Planning** distingue les horaires estimés. Retrouve tes séries et tes films dans **Bibliothèque**, et ton historique en touchant l’icône du profil depuis l’accueil.
 

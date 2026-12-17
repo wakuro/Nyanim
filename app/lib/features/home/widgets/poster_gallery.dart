@@ -215,9 +215,11 @@ class _PosterGalleryState extends State<_PosterGallery>
         );
         return Container(
           constraints: landscape
-              ? BoxConstraints(minHeight: size.height - 60)
+              ? BoxConstraints(
+                  minHeight: size.height - 60 - AppShell.phoneBarHeight,
+                )
               : null,
-          padding: const EdgeInsets.only(top: AppShell.phoneBarHeight + 10),
+          padding: const EdgeInsets.only(top: 10),
           child: landscape
               ? Row(
                   children: [

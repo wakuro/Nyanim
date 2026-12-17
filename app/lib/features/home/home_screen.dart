@@ -154,8 +154,11 @@ class HomeScreen extends ConsumerWidget {
       );
     }
 
-    return ColoredBox(
+    // L’en-tête partage le dégradé de la Galerie. Réserver sa place hors
+    // du défilement pour que les affiches ne passent pas sous ses commandes.
+    return Container(
       color: phone ? Colors.transparent : context.palette.canvas,
+      padding: EdgeInsets.only(top: phone ? AppShell.phoneBarHeight : 0),
       child: CustomScrollView(
         slivers: [
           if (hero.isNotEmpty)
@@ -177,11 +180,9 @@ class HomeScreen extends ConsumerWidget {
                 ),
               ),
             )
-          else
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: phone ? AppShell.phoneBarHeight : AppShell.topInset,
-              ),
+          else if (!phone)
+            const SliverToBoxAdapter(
+              child: SizedBox(height: AppShell.topInset),
             ),
 
           if (refresh.hasError && !refresh.isLoading)
@@ -329,46 +330,50 @@ class _ColdStart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AmbientBackdrop(
-      child: CustomScrollView(
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.md,
-              AppShell.topInset,
-              Space.md,
-              Space.lg,
-            ),
-            sliver: SliverFillRemaining(
-              hasScrollBody: false,
-              child: loading
-                  ? Center(
-                      child: Semantics(
-                        header: true,
-                        liveRegion: true,
-                        child: Text(
-                          'Premier chargement du catalogue…',
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                      ),
-                    )
-                  : NyanimState(
-                      title: failed
-                          ? 'Catalogue indisponible'
-                          : 'Le catalogue est vide',
-                      message: failed
-                          ? 'Impossible de charger le catalogue. Réessayez dans un instant.'
-                          : 'Aucune œuvre à afficher pour le moment.',
-                      mascot: !failed,
-                      icon: Icons.cloud_off_rounded,
-                      action: failed ? 'Réessayer' : 'Actualiser',
-                      onAction: retry,
-                    ),
-            ),
+    final phone = AppShell.isPhone(context);
+    final content = CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(
+            Space.md,
+            phone ? Space.lg : AppShell.topInset,
+            Space.md,
+            Space.lg,
           ),
-        ],
-      ),
+          sliver: SliverFillRemaining(
+            hasScrollBody: false,
+            child: loading
+                ? Center(
+                    child: Semantics(
+                      header: true,
+                      liveRegion: true,
+                      child: Text(
+                        'Premier chargement du catalogue…',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                    ),
+                  )
+                : NyanimState(
+                    title: failed
+                        ? 'Catalogue indisponible'
+                        : 'Le catalogue est vide',
+                    message: failed
+                        ? 'Impossible de charger le catalogue. Réessayez dans un instant.'
+                        : 'Aucune œuvre à afficher pour le moment.',
+                    mascot: !failed,
+                    icon: Icons.cloud_off_rounded,
+                    action: failed ? 'Réessayer' : 'Actualiser',
+                    onAction: retry,
+                  ),
+          ),
+        ),
+      ],
+    );
+    if (!phone) return AmbientBackdrop(child: content);
+    return Padding(
+      padding: const EdgeInsets.only(top: AppShell.phoneBarHeight),
+      child: content,
     );
   }
 }

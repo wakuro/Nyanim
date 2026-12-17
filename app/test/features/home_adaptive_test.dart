@@ -18,6 +18,7 @@ import 'package:anima/features/home/home_screen.dart';
 import 'package:anima/features/home/widgets/hero_carousel.dart';
 import 'package:anima/features/home/widgets/continue_watching_rail.dart';
 import 'package:anima/features/search/browse_index.dart';
+import 'package:anima/shared/widgets/app_shell.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -83,6 +84,7 @@ Future<void> mount(
   double scale = 1,
   bool reduced = false,
   bool light = false,
+  bool withShell = false,
   List<Override> overrides = const [],
 }) async {
   t.view.physicalSize = size;
@@ -96,7 +98,7 @@ Future<void> mount(
     ),
     child: child!,
   );
-  final router = child is HomeScreen ? _homeRouter() : null;
+  final router = child is HomeScreen ? _homeRouter(withShell: withShell) : null;
   if (router != null) addTearDown(router.dispose);
   await t.pumpWidget(
     ProviderScope(
@@ -121,11 +123,12 @@ Future<void> mount(
   await t.pumpAndSettle();
 }
 
-GoRouter _homeRouter() => GoRouter(
+GoRouter _homeRouter({bool withShell = false}) => GoRouter(
   initialLocation: '/home',
   routes: [
     ShellRoute(
-      builder: (_, state, child) => Scaffold(body: child),
+      builder: (_, state, child) =>
+          withShell ? AppShell(child: child) : Scaffold(body: child),
       routes: [
         GoRoute(path: '/home', builder: (_, state) => const HomeScreen()),
         GoRoute(
@@ -458,62 +461,88 @@ void main() {
     );
   });
 
+  Future<void> mountGallery(WidgetTester t, Size size) async {
+    // La police carrée du moteur de test double la largeur des métadonnées.
+    await t.runAsync(
+      () => (FontLoader(
+        'Inter',
+      )..addFont(rootBundle.load('assets/fonts/Inter.ttf'))).load(),
+    );
+    await mount(
+      t,
+      const HomeScreen(),
+      size: size,
+      withShell: true,
+      overrides: [
+        browseIndexProvider.overrideWith((_) => Stream.value({})),
+        homeRepositoryProvider.overrideWithValue(_Repository()),
+        catalogRepositoryProvider.overrideWithValue(_Catalog()),
+        homeRefreshProvider.overrideWith((_) async {}),
+        continueWatchingProvider.overrideWith((_) => Stream.value([])),
+        heroTasteProvider.overrideWith(
+          (_) => HeroTasteController(null, _Catalog()),
+        ),
+        homeSectionsProvider.overrideWith(
+          (_) => Stream.value([
+            const HomeSection(
+              key: 'for_you',
+              title: 'Pour vous',
+              items: galleryCards,
+            ),
+          ]),
+        ),
+      ],
+    );
+  }
+
   testWidgets(
     'Galerie : le premier rail apparaît à 320 points avec encoche et onglets',
     (t) async {
-      // La police carrée du moteur de test double la largeur des métadonnées.
-      await t.runAsync(
-        () => (FontLoader(
-          'Inter',
-        )..addFont(rootBundle.load('assets/fonts/Inter.ttf'))).load(),
-      );
       t.view.padding = const FakeViewPadding(top: 39, bottom: 24);
-      await mount(
-        t,
-        const HomeScreen(),
-        size: const Size(320, 640),
-        overrides: [
-          homeRepositoryProvider.overrideWithValue(_Repository()),
-          catalogRepositoryProvider.overrideWithValue(_Catalog()),
-          homeRefreshProvider.overrideWith((_) async {}),
-          continueWatchingProvider.overrideWith((_) => Stream.value([])),
-          heroTasteProvider.overrideWith(
-            (_) => HeroTasteController(null, _Catalog()),
-          ),
-          homeSectionsProvider.overrideWith(
-            (_) => Stream.value([
-              const HomeSection(
-                key: 'for_you',
-                title: 'Pour vous',
-                items: galleryCards,
-              ),
-            ]),
-          ),
-        ],
-      );
+      await mountGallery(t, const Size(320, 640));
+      final search = find.byTooltip('Rechercher');
+      final profile = find.byTooltip('Profil local');
+      final positions = [
+        find.text('Nyanim'),
+        search,
+        profile,
+      ].map(t.getRect).toList();
+      expect(positions.first.top, greaterThan(39));
       expect(
         t.getTopLeft(cover('f').last).dy,
-        lessThan(640 - 39 - 24 - 60 - 20),
+        lessThan(t.getTopLeft(find.text('Accueil')).dy - 30),
       );
+      final feed = find.byType(CustomScrollView).first;
+      final start = t.getTopLeft(cover('f').last).dy;
+      await t.drag(feed, const Offset(0, -180));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(cover('f').last).dy, lessThan(start - 24));
+      expect(
+        t.getTopLeft(feed).dy,
+        greaterThanOrEqualTo(positions.last.bottom),
+      );
+      expect([find.text('Nyanim'), search, profile].map(t.getRect), positions);
+      expect(profile.hitTestable(), findsOneWidget);
+      await t.tap(search);
+      await t.pumpAndSettle();
+      expect(find.byType(EditableText), findsOneWidget);
     },
   );
 
   testWidgets(
     'Galerie en paysage : les actions restent au-dessus des onglets',
     (t) async {
-      await mount(
-        t,
-        ListView(
-          children: [
-            HeroCarousel(items: galleryCards, onPlay: (_) {}, onOpen: (_) {}),
-          ],
-        ),
-        size: const Size(844, 390),
-      );
-      expect(t.getBottomLeft(find.text('Lire')).dy, lessThan(300));
+      t.view.padding = const FakeViewPadding(left: 44, right: 44, bottom: 21);
+      await mountGallery(t, const Size(844, 390));
+      final play = find.text('Lire');
+      expect(play.hitTestable(), findsOneWidget);
       expect(
-        t.getTopLeft(find.text('Frieren')).dx,
-        greaterThan(t.getTopRight(cover('f')).dx),
+        t.getBottomLeft(play).dy,
+        lessThan(t.getTopLeft(find.byIcon(Icons.home_rounded)).dy),
+      );
+      expect(
+        t.getTopLeft(find.text('Frieren').first).dx,
+        greaterThan(t.getTopRight(cover('f').first).dx),
       );
     },
   );

@@ -263,7 +263,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                   children: [
                     Positioned.fill(
                       child: NotificationListener<ScrollNotification>(
-                        onNotification: _onScroll,
+                        onNotification: gallery ? null : _onScroll,
                         child: widget.child,
                       ),
                     ),
@@ -275,8 +275,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                         child: phone
                             ? _PhoneHeader(
                                 showBack: path == '/settings',
-                                condensed: _condensed,
-                                transparent: gallery && !_condensed,
+                                condensed: !gallery && _condensed,
+                                transparent: gallery,
                               )
                             : _NavBar(
                                 condensed: _condensed,

@@ -6,6 +6,7 @@ La série 0.5 ouvre le cycle de bêta publique. Les anciennes archives de test p
 
 - Le premier lancement se fait en deux étapes. Choisis la langue puis trois à cinq œuvres terminées pour personnaliser l’accueil.
 - Le profil local réunit bibliothèque, historique, reprises et préférences. La bêta ne propose plus de connexion à un serveur de comptes.
+- Sur téléphone, le logo, la recherche et le profil restent en haut de l’accueil pendant le défilement. Le fond de la Galerie se prolonge derrière les commandes.
 - Les saisons reconnues partagent une fiche et une progression globale. Les épisodes et les reprises restent associés à leur saison.
 - La recherche présente les titres déjà vérifiés dès la première lettre. Le planning se prépare à l’ouverture avec priorité aux sorties du jour.
 - Le lecteur mpv et la source Nyaa.si sont intégrés. Les sources personnelles de lecture restent facultatives.
