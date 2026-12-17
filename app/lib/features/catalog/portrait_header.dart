@@ -69,6 +69,7 @@ class _PortraitHeader extends ConsumerWidget {
           height: height,
           child: AnimeContextMenu(
             card: card,
+            episodeId: resume?.id,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -182,7 +183,12 @@ class _PortraitHeader extends ConsumerWidget {
                         globalPosition: box.localToGlobal(
                           box.size.bottomRight(Offset.zero),
                         ),
-                        entries: buildAnimeMenu(context, ref, card: card),
+                        entries: buildAnimeMenu(
+                          context,
+                          ref,
+                          card: card,
+                          episodeId: resume?.id,
+                        ),
                       );
                     },
                   ),
@@ -260,7 +266,7 @@ class _PortraitActions extends StatelessWidget {
       ),
       icon: const Icon(Icons.play_arrow_rounded, size: 24),
       label: Text(label, textAlign: TextAlign.center),
-      onPressed: resume == null ? null : () => context.go(player),
+      onPressed: resume == null ? null : () => context.push(player),
     );
     final library = LibraryAction(
       animeId: header.animeId,
@@ -289,7 +295,7 @@ class _PortraitActions extends StatelessWidget {
             icon: Icons.tune_rounded,
             label: 'Choisir la version',
             wrapLabel: true,
-            onPressed: () => context.go('$player&sources=1'),
+            onPressed: () => context.push('$player&sources=1'),
           ),
         ],
       ],

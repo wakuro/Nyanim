@@ -82,19 +82,22 @@ final routerProvider = Provider<GoRouter>((ref) {
         routes: [
           GoRoute(
             path: '/home',
-            pageBuilder: (context, state) => _fade(state, const HomeScreen()),
+            pageBuilder: (context, state) =>
+                _shellPage(context, state, const HomeScreen()),
           ),
           GoRoute(
             path: '/home/category/:key',
             redirect: (_, state) => state.extra is HomeSection ? null : '/home',
-            pageBuilder: (_, state) => _fade(
+            pageBuilder: (context, state) => _shellPage(
+              context,
               state,
               CategoryScreen(initial: state.extra! as HomeSection),
             ),
           ),
           GoRoute(
             path: '/browse',
-            pageBuilder: (context, state) => _fade(
+            pageBuilder: (context, state) => _shellPage(
+              context,
               state,
               BrowseScreen(
                 filter: state.uri.queryParameters['f'],
@@ -104,7 +107,8 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(
             path: '/catalog/:animeId',
-            pageBuilder: (context, state) => _fade(
+            pageBuilder: (context, state) => _shellPage(
+              context,
               state,
               CatalogScreen(
                 key: ValueKey(state.uri),
@@ -119,37 +123,37 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/profile',
             pageBuilder: (context, state) =>
-                _fade(state, const ProfileScreen()),
+                _shellPage(context, state, const ProfileScreen()),
           ),
           GoRoute(
             path: '/library',
             pageBuilder: (context, state) =>
-                _fade(state, const LibraryScreen()),
+                _shellPage(context, state, const LibraryScreen()),
           ),
           GoRoute(
             path: '/simulcast',
             pageBuilder: (context, state) =>
-                _fade(state, const SimulcastScreen()),
+                _shellPage(context, state, const SimulcastScreen()),
           ),
           GoRoute(
             path: '/settings',
             pageBuilder: (context, state) =>
-                _fade(state, const SettingsScreen()),
+                _shellPage(context, state, const SettingsScreen()),
           ),
           GoRoute(
             path: '/settings/sources',
             pageBuilder: (context, state) =>
-                _fade(state, const SourcesScreen()),
+                _shellPage(context, state, const SourcesScreen()),
           ),
           GoRoute(
             path: '/settings/taste',
             pageBuilder: (context, state) =>
-                _fade(state, const TasteSettingsScreen()),
+                _shellPage(context, state, const TasteSettingsScreen()),
           ),
           GoRoute(
             path: '/settings/advanced',
             pageBuilder: (context, state) =>
-                _fade(state, const AdvancedSettingsScreen()),
+                _shellPage(context, state, const AdvancedSettingsScreen()),
           ),
         ],
       ),
@@ -162,19 +166,20 @@ final routerProvider = Provider<GoRouter>((ref) {
   return router;
 });
 
-/// Transition unique de toute l'application : un fondu court.
-///
-/// Sur bureau, le glissement latéral de Material lit comme un retour arrière
-/// de téléphone et se remarque désagréablement au sein d'une coquille dont
-/// la barre, elle, ne bouge pas.
-CustomTransitionPage<void> _fade(GoRouterState state, Widget child) {
+/// Sur iOS, la transition de la plateforme gère le retour interactif depuis
+/// le bord. Ailleurs, conserver le fondu court dans la coquille fixe.
+Page<void> _shellPage(BuildContext context, GoRouterState state, Widget child) {
+  if (state.uri.path.startsWith('/settings/')) {
+    child = EscapeBack(fallback: '/settings', child: child);
+  }
+  if (Theme.of(context).platform == TargetPlatform.iOS) {
+    return MaterialPage<void>(key: state.pageKey, child: child);
+  }
   return CustomTransitionPage(
     key: state.pageKey,
     transitionDuration: const Duration(milliseconds: 100),
     reverseTransitionDuration: const Duration(milliseconds: 90),
-    child: state.uri.path.startsWith('/settings/')
-        ? EscapeBack(fallback: '/settings', child: child)
-        : child,
+    child: child,
     transitionsBuilder: (context, animation, _, child) =>
         MediaQuery.disableAnimationsOf(context) ||
             MediaQuery.accessibleNavigationOf(context)

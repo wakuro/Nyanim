@@ -43,11 +43,7 @@ class _Work {
 
   bool candidate(_Release release) {
     if (seasons.length > 1 || season < 1) return false;
-    if (release.year != null &&
-        card.seasonYear != null &&
-        release.year != card.seasonYear) {
-      return false;
-    }
+    if (!release.compatibleYear(card.seasonYear)) return false;
     if (movie) {
       return release.matches(
         titles.keys.toSet(),
@@ -209,7 +205,10 @@ Iterable<String> _queries(Iterable<_Work> works) sync* {
   }
 }
 
-Iterable<String> _batches(Iterable<_Work> works) sync* {
+Iterable<String> _batches(
+  Iterable<_Work> works, {
+  String filter = 'vostfr|subfrench',
+}) sync* {
   final names = [
     for (final work in works) {...work.titles, ...work.roots}.entries.toList(),
   ];
@@ -223,13 +222,13 @@ Iterable<String> _batches(Iterable<_Work> works) sync* {
       final term = _searchTitle(entry.value);
       if (term.isEmpty || term.length > 150) continue;
       if (terms.length >= 8 || terms.join('|').length + term.length > 450) {
-        yield '${terms.join('|')} vostfr|subfrench';
+        yield '${terms.join('|')} $filter';
         terms.clear();
       }
       terms.add('"$term"');
     }
   }
-  if (terms.isNotEmpty) yield '${terms.join('|')} vostfr|subfrench';
+  if (terms.isNotEmpty) yield '${terms.join('|')} $filter';
 }
 
 Future<Set<String>> _available(

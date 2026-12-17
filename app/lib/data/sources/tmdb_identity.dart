@@ -36,9 +36,17 @@ String _normalized(String title) =>
     title.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
 
 class _Identity {
-  const _Identity(this.imdb, this.year, this.name, this.firstSeasonOnly);
+  const _Identity(
+    this.imdb,
+    this.year,
+    this.name,
+    this.firstSeasonOnly,
+    this.titleFr,
+    this.synopsisFr,
+  );
   final bool firstSeasonOnly;
   final String? imdb;
+  final String? titleFr, synopsisFr;
   final int? year;
   final String name;
 
@@ -103,6 +111,8 @@ Future<_Identity> _parseIdentity(String source, String path, String type) =>
           date == null ? null : DateTime.tryParse(date)?.year,
           _normalized(_text(item['name']) ?? ''),
           seasons.length == 1 && seasons.contains(1),
+          _frenchMeta(doc, 'title'),
+          _frenchSynopsis(doc),
         );
       }
       throw const FormatException('Animation non confirmée sur TMDB');

@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/result.dart';
@@ -24,12 +27,46 @@ class TorrentFileSelectionRequired extends AppFailure {
   final List<TorrentFile> files;
 }
 
-/// Processus WebTorrent de la session de lecture. Seul mpv lit la vidéo ;
+/// Moteur de la session de lecture. Seul mpv lit la vidéo ;
 /// Flutter utilise l'interface HTTP locale pour préparer les sources.
 class LocalTorrentEngine {
-  LocalTorrentEngine({this.runtimeDirectory});
+  LocalTorrentEngine({this.runtimeDirectory, this.nativeLibrary});
 
-  static bool get supported => Platform.isMacOS || Platform.isWindows;
+  static bool get _mobile => Platform.isAndroid || Platform.isIOS;
+  static bool get supported =>
+      Platform.isMacOS || Platform.isWindows || (_mobile && _nativeAvailable);
+  static final bool _nativeAvailable = _hasBindings();
+  static bool _hasBindings() {
+    try {
+      final library = _library(null);
+      return library.providesSymbol('NyanimStart') &&
+          library.providesSymbol('NyanimStop');
+    } on ArgumentError {
+      return false;
+    }
+  }
+
+  static DynamicLibrary _library(String? path) => path != null
+      ? DynamicLibrary.open(path)
+      : Platform.isIOS
+      ? DynamicLibrary.process()
+      : DynamicLibrary.open('libnyanim.so');
+
+  // L'initialisation des sockets du client P2P ne doit pas bloquer une animation.
+  static Future<int> _launch(String? path, String secret, String temp) =>
+      Isolate.run(() {
+        final start = _library(path)
+            .lookupFunction<
+              Int32 Function(Pointer<Utf8>, Pointer<Utf8>),
+              int Function(Pointer<Utf8>, Pointer<Utf8>)
+            >('NyanimStart');
+        return using(
+          (arena) => start(
+            secret.toNativeUtf8(allocator: arena),
+            temp.toNativeUtf8(allocator: arena),
+          ),
+        );
+      });
 
   static final _hash = RegExp(r'^[0-9a-f]{40}$');
   static const _unavailable = AppFailure(
@@ -42,6 +79,20 @@ class LocalTorrentEngine {
   );
 
   final Directory? runtimeDirectory;
+  final String? nativeLibrary;
+  int? _port;
+  bool get _native => nativeLibrary != null || _mobile;
+
+  void _closeNative() {
+    final port = _port;
+    if (port == null) return;
+    _port = null;
+    _library(nativeLibrary)
+        .lookupFunction<Void Function(Int32), void Function(int)>('NyanimStop')(
+      port,
+    );
+  }
+
   final Dio _http =
       Dio(
           BaseOptions(
@@ -103,7 +154,7 @@ class LocalTorrentEngine {
           headers: {
             'X-Anima-Signature': _sign(
               runtime.signer,
-              signedTarget,
+              _native ? request : signedTarget,
               issuedAt + 60,
             ),
           },
@@ -183,6 +234,18 @@ class LocalTorrentEngine {
         List.generate(32, (_) => random.nextInt(256)),
       );
       final temp = Directory.systemTemp.path;
+      if (_native) {
+        final int port;
+        try {
+          port = await _launch(nativeLibrary, secret, temp);
+        } on ArgumentError {
+          throw const SocketException('Moteur mobile absent');
+        }
+        if (port <= 0) throw const SocketException('Démarrage impossible');
+        _port = port;
+        if (_disposed) _closeNative();
+        return (port: port, signer: Hmac(sha256, utf8.encode(secret)));
+      }
       final process = launched = await Process.start(
         paths.executable,
         [paths.script, '--desktop'],
@@ -295,6 +358,7 @@ class LocalTorrentEngine {
     if (_disposed) return;
     _disposed = true;
     _http.close(force: true);
+    _closeNative();
     final process = _process;
     if (process != null) unawaited(_stop(process));
   }

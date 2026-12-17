@@ -256,7 +256,7 @@ class HomeScreen extends ConsumerWidget {
         .firstOrNull;
 
     if (resume != null) {
-      context.go('/player/${resume.episodeId}?animeId=${resume.animeId}');
+      context.push('/player/${resume.episodeId}?animeId=${resume.animeId}');
     } else {
       context.push('/catalog/${card.id}?autoplay=1', extra: card);
     }

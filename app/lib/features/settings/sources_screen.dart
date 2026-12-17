@@ -302,7 +302,7 @@ class _SourceListState extends ConsumerState<_SourceList> {
             Text(
               LocalTorrentEngine.supported
                   ? 'Recherche de torrents par épisode. Lecture locale disponible sur cet appareil.'
-                  : 'Lecture locale indisponible sur cet appareil (macOS et Windows uniquement). Pour lire un épisode, utilisez une API Nyanim compatible.',
+                  : 'Lecture locale indisponible sur cet appareil. Pour lire un épisode, utilisez une API Nyanim compatible.',
               style: theme.textTheme.bodySmall,
             ),
           ] else ...[

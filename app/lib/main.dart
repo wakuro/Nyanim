@@ -16,6 +16,7 @@ import 'data/remote/api_client.dart';
 import 'data/repositories/first_run_store.dart';
 import 'data/sources/plugins.dart';
 import 'features/home/home_controller.dart';
+import 'features/onboarding/first_run_library.dart';
 import 'features/search/browse_index.dart';
 import 'features/simulcast/simulcast_controller.dart';
 import 'features/sync/sync_scheduler.dart';
@@ -161,6 +162,9 @@ class _SessionApp extends ConsumerWidget {
     if (!ref.watch(appConfigProvider).demo) {
       ref.watch(sourceRefreshProvider);
       ref.watch(releaseUpdatesProvider);
+      if (!ref.watch(needsOnboardingProvider)) {
+        ref.watch(firstRunLibraryProvider);
+      }
     }
     if (session != null && !ref.watch(appConfigProvider).demo) {
       ref.watch(syncSchedulerProvider);

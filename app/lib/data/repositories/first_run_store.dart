@@ -8,7 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../domain/entities/anime.dart';
 import 'local_settings.dart';
 
-// Repères de goût uniquement : ces cartes ne constituent jamais une preuve
+// Repères d’accueil : ces cartes ne constituent jamais une preuve
 // de disponibilité et ne sont pas injectées dans le catalogue de lecture.
 AnimeCard _card(
   int id,
@@ -129,6 +129,53 @@ final starterCards = {
 class FirstRunStore {
   static const _done = 'welcome.completed';
 
+  // Même contrat que les clés d'œuvre de la synchronisation portable V2.
+  static final _work = RegExp(
+    r'^(?:(?:anilist|tmdb:(?:tv|movie)):[1-9][0-9]*|'
+    r'(?:legacy:|api:[0-9a-fA-F]{32}:)?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$',
+  );
+  static bool _validId(String id) => id.length <= 128 && _work.hasMatch(id);
+
+  static List<String> selectionIds(Object? raw) {
+    if (raw is! List ||
+        raw.length < 3 ||
+        raw.length > 5 ||
+        !raw.every((id) => id is String && _validId(id)) ||
+        raw.toSet().length != raw.length) {
+      return const [];
+    }
+    return List<String>.from(raw);
+  }
+
+  /// `local.taste` reste modifiable. Seules les vignettes hors sélection
+  /// embarquée étaient conservées séparément par l'ancien parcours.
+  static List<String> initialIds(SharedPreferences prefs, String profile) {
+    final key = 'welcome.initial.$profile';
+    if (prefs.containsKey(key)) return selectionIds(prefs.get(key));
+    final extras = cards(prefs, profile).keys
+        .where((id) => !starterCards.containsKey(id) && _validId(id))
+        .toList();
+    return extras.length <= 5 ? extras : const [];
+  }
+
+  static Future<void> rememberSelection(
+    SharedPreferences prefs,
+    String profile,
+    List<String> ids,
+  ) async {
+    final key = 'welcome.initial.$profile';
+    if (prefs.containsKey(key)) return;
+    if (!await prefs.setStringList(key, ids)) {
+      throw StateError('Sélection initiale non enregistrée');
+    }
+    if (!prefs.containsKey('local.taste.$profile') &&
+        !await prefs.setStringList('local.taste.$profile', [
+          for (final id in ids) '+$id',
+        ])) {
+      throw StateError('Goûts non enregistrés');
+    }
+  }
+
   static Future<void> submit(
     Dio dio,
     String language,
@@ -220,10 +267,8 @@ class FirstRunStore {
     String language,
     List<AnimeCard> selected,
   ) async {
-    final ids = selected.map((card) => card.id).toSet();
-    if (ids.length < 3 ||
-        ids.length > 5 ||
-        !{'vf', 'vostfr'}.contains(language)) {
+    final ids = selectionIds(selected.map((card) => card.id).toList());
+    if (ids.isEmpty || !{'vf', 'vostfr'}.contains(language)) {
       throw ArgumentError('Sélection incomplète');
     }
     final prefs = await SharedPreferences.getInstance();
@@ -241,12 +286,11 @@ class FirstRunStore {
             'cover': card.coverImageUrl,
           }),
     ];
-    if (!await prefs.setStringList('welcome.cards.$profile', extra) ||
-        !await prefs.setStringList('local.taste.$profile', [
-          for (final id in ids) '+$id',
-        ])) {
-      throw StateError('Goûts non enregistrés');
+    if (!prefs.containsKey('welcome.initial.$profile') &&
+        !await prefs.setStringList('welcome.cards.$profile', extra)) {
+      throw StateError('Vignettes non enregistrées');
     }
+    await rememberSelection(prefs, profile, ids);
     final saved = await settings.completeOnboarding(
       preferredLangs: [language],
       preferredResolutions: original.preferredResolutions,

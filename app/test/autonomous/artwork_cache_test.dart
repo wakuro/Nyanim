@@ -45,6 +45,7 @@ void main() {
   var logoUnavailable = false;
   var backdropUnavailable = false;
   var missingNumber = false;
+  var tvdbOnly = false;
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     db = AppDatabase.inMemory();
@@ -56,6 +57,7 @@ void main() {
     logoUnavailable = false;
     backdropUnavailable = false;
     missingNumber = false;
+    tvdbOnly = false;
     final dio = Dio();
     addTearDown(dio.close);
     dio.interceptors.add(
@@ -97,7 +99,11 @@ void main() {
                         ? {
                             'title': {'fr': 'Ryomen Sukuna'},
                           }
-                        : {'seasonNumber': 2, 'episodeNumber': 1},
+                        : {
+                            'seasonNumber': 2,
+                            'episodeNumber': 1,
+                            if (tvdbOnly) 'image': 'http://artworks.thetvdb.com/banners/episodes/1/123.jpg',
+                          },
                     '2': {'seasonNumber': 2, 'episodeNumber': 2},
                   },
                 }
@@ -106,7 +112,7 @@ void main() {
               : '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org$canonical">
       <script type="application/ld+json">{"@type":"TVSeries","genre":["Animation"],"sameAs":["https://www.imdb.com/title/tt1234567"]}</script>
       <meta property="og:title" content="Titre français">
-      ${path == '/tv/77/season/2' ? '<div class="card" data-url="/tv/77/season/2/episode/1"><h3><a>Ryomen Sukuna</a></h3><div class="overview"><p>Le combat commence.</p></div><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/clip.jpg"></div>' : ''}
+      ${!tvdbOnly && path == '/tv/77/season/2' ? '<div class="card" data-url="/tv/77/season/2/episode/1"><h3><a>Ryomen Sukuna</a></h3><div class="overview"><p>Le combat commence.</p></div><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/clip.jpg"></div>' : ''}
       ${logo && path.endsWith('/logos') ? '<li data-image-kind="title_logo" data-language="fr" data-image-url="$_cdn/logo.png"></li>' : ''}
       ${path == '/tv/77/season/2/images/posters' ? '''
         <li data-image-kind="poster" data-image-width="2000" data-image-height="3000" data-language="en-US" data-image-url="$_cdn/hd.jpg"></li>
@@ -127,6 +133,45 @@ void main() {
     catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
     await catalog.cache.upsertCards([_card]);
   });
+
+  test('épisode visible : capture TVDB même si TMDB est vide', () async {
+    tvdbOnly = true;
+    await catalog.cache.upsertAnime(_detail);
+    final enriched = await catalog.enrichEpisodes(_id, visibleEpisode: 1).last;
+    expect(
+      enriched.episodes.single.stillImageUrl,
+      'https://artworks.thetvdb.com/banners/episodes/1/123.jpg',
+    );
+  });
+
+  test(
+    'corrige le titre anglais en cache et respecte ensuite le choix personnel',
+    () async {
+      await catalog.cache.upsertAnime(_detail);
+      await db
+          .update(db.cachedEpisodes)
+          .write(
+            const CachedEpisodesCompanion(
+              title: Value('The Beginning'),
+              titleFr: Value('The Beginning'),
+              overviewFr: Value('The battle begins.'),
+            ),
+          );
+      final enriched = await catalog.enrichEpisodes(_id).last;
+      expect(enriched.episodes.single.titleFr, 'Ryomen Sukuna');
+      expect(enriched.episodes.single.overviewFr, 'Le combat commence.');
+      await catalog.setEpisodeOverride(
+        '$_id:s1:e1',
+        animeId: _id,
+        title: 'My title',
+        synopsis: 'My summary',
+      );
+      await catalog.cache.upsertAnime(await catalog.applyEdits(_detail));
+      final manual = await catalog.enrichEpisodes(_id).last;
+      expect(manual.episodes.single.titleFr, 'My title');
+      expect(manual.episodes.single.overviewFr, 'My summary');
+    },
+  );
 
   test('un numéro manquant est corroboré par le titre français et le voisin de la même saison', () async {
     missingNumber = true;

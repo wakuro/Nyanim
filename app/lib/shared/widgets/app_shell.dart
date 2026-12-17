@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -116,12 +117,47 @@ class AppShell extends ConsumerStatefulWidget {
   static bool isPhone(BuildContext context) =>
       isPhoneSize(MediaQuery.sizeOf(context));
 
+  /// Sur téléphone, réutiliser une destination déjà ouverte (avec ses filtres
+  /// et sa position) évite d'empiler indéfiniment les allers-retours.
+  static void navigate(BuildContext context, String path) {
+    final router = GoRouter.of(context);
+    if (!isPhone(context)) {
+      router.go(path);
+      return;
+    }
+    final routes = router.routerDelegate.currentConfiguration.matches;
+    final top = routes.last;
+    final pages = top is ShellRouteMatch ? top.matches : routes;
+    final target = pages.lastIndexWhere((page) => page.matchedLocation == path);
+    if (target >= 0) {
+      for (var i = pages.length - 1; i > target && router.canPop(); i--) {
+        router.pop();
+      }
+    } else if (path == '/home') {
+      router.go(path);
+    } else {
+      router.push<void>(path);
+    }
+  }
+
   @override
   ConsumerState<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends ConsumerState<AppShell> {
   bool _condensed = false;
+  double _drag = 0;
+
+  void _changeTab(int index, DragEndDetails details) {
+    final speed = details.primaryVelocity ?? 0;
+    if (_drag.abs() < 60 && speed.abs() < 450) return;
+    final direction = speed.abs() >= 450 ? speed : _drag;
+    final next = index + (direction < 0 ? 1 : -1);
+    final tabs = _PhoneTabs.destinations;
+    if (next >= 0 && next < tabs.length) {
+      AppShell.navigate(context, tabs[next].location);
+    }
+  }
 
   @override
   void initState() {
@@ -171,12 +207,12 @@ class _AppShellState extends ConsumerState<AppShell> {
             }.contains(path);
     final p = context.palette;
 
-    return CallbackShortcuts(
+    final shell = CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.comma, meta: true): () =>
-            context.go('/settings'),
+            AppShell.navigate(context, '/settings'),
         const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
-            context.go('/settings'),
+            AppShell.navigate(context, '/settings'),
         // Le raccourci vit sur la coquille et non sur un écran : il doit
         // fonctionner depuis l'accueil comme depuis une fiche.
         const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
@@ -237,6 +273,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                         right: 0,
                         child: phone
                             ? _PhoneHeader(
+                                showBack: path == '/settings',
                                 condensed: _condensed,
                                 transparent: gallery && !_condensed,
                               )
@@ -253,11 +290,40 @@ class _AppShellState extends ConsumerState<AppShell> {
         ),
       ),
     );
+    final tab = phone
+        ? _PhoneTabs.destinations.indexWhere((entry) => entry.location == path)
+        : -1;
+    // Le Navigator de la coquille traite les pages empilées. Si le téléphone
+    // a ouvert un lien direct, le retour remonte d'abord vers son parent.
+    return PopScope(
+      canPop: !phone || path == '/home',
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !context.canPop()) {
+          context.go(path.startsWith('/settings/') ? '/settings' : '/home');
+        }
+      },
+      // Les reconnaisseurs descendants (galerie, rails, bord iOS) ont la
+      // priorité dans l'arène des gestes, même en bout de carrousel.
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        supportedDevices: const {PointerDeviceKind.touch},
+        dragStartBehavior: DragStartBehavior.down,
+        onHorizontalDragStart: tab < 0 ? null : (_) => _drag = 0,
+        onHorizontalDragUpdate: tab < 0 ? null : (d) => _drag += d.delta.dx,
+        onHorizontalDragEnd: tab < 0 ? null : (d) => _changeTab(tab, d),
+        child: shell,
+      ),
+    );
   }
 }
 
 class _PhoneHeader extends ConsumerWidget {
-  const _PhoneHeader({required this.condensed, required this.transparent});
+  const _PhoneHeader({
+    required this.condensed,
+    required this.transparent,
+    required this.showBack,
+  });
+  final bool showBack;
   final bool condensed;
   final bool transparent;
 
@@ -275,13 +341,19 @@ class _PhoneHeader extends ConsumerWidget {
       ),
       child: Row(
         children: [
+          if (showBack)
+            IconButton(
+              tooltip: 'Retour',
+              onPressed: () => pageBack(context),
+              icon: const Icon(Icons.chevron_left_rounded),
+            ),
           Expanded(
             child: Align(
               alignment: Alignment.centerLeft,
               child: ClayTappable(
                 semanticLabel: 'Nyanim — accueil',
                 hoverLift: 0,
-                onTap: () => context.go('/home'),
+                onTap: () => AppShell.navigate(context, '/home'),
                 builder: (_, _, _) => SizedBox(
                   height: 48,
                   child: Row(
@@ -383,7 +455,7 @@ class _PhoneTabs extends StatelessWidget {
         label: label,
         button: true,
         child: InkWell(
-          onTap: () => context.go(tab.location),
+          onTap: () => AppShell.navigate(context, tab.location),
           child: ExcludeSemantics(
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
@@ -856,7 +928,11 @@ class _AvatarMenu extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (ref.watch(localOnlyProvider)) {
-      return _button(context, 'Profil local', () => context.go('/profile'));
+      return _button(
+        context,
+        'Profil local',
+        () => AppShell.navigate(context, '/profile'),
+      );
     }
     final p = context.palette;
 
@@ -867,19 +943,19 @@ class _AvatarMenu extends ConsumerWidget {
           context,
           Icons.person_outline_rounded,
           'Profil',
-          () => GoRouter.of(context).go('/profile'),
+          () => AppShell.navigate(context, '/profile'),
         ),
         _menuItem(
           context,
           Icons.favorite_border_rounded,
           'Mes goûts',
-          () => GoRouter.of(context).go('/settings/taste'),
+          () => AppShell.navigate(context, '/settings/taste'),
         ),
         _menuItem(
           context,
           Icons.tune_rounded,
           'Paramètres',
-          () => GoRouter.of(context).go('/settings'),
+          () => AppShell.navigate(context, '/settings'),
         ),
         Divider(color: p.hairline, height: Space.md),
         _menuItem(context, Icons.logout_rounded, 'Se déconnecter', () async {

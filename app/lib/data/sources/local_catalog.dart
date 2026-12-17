@@ -48,7 +48,7 @@ const _unavailable = AppFailure(
 );
 const _mobile = AppFailure(
   code: 'torrent_unsupported',
-  message: 'Le moteur torrent est disponible sur macOS et Windows. Sur cet appareil, ouvrez la fiche depuis une API Nyanim configurée pour la lecture.',
+  message: 'Le moteur local est indisponible sur cet appareil. Vous pouvez utiliser une API Nyanim configurée pour la lecture.',
 );
 
 /// Chaque fournisseur peut échouer indépendamment (réseau ou schéma invalide).

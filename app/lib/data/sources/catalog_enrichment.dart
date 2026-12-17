@@ -107,13 +107,18 @@ extension CatalogEnrichment on LocalCatalog {
     int? visibleEpisode,
   }) async* {
     final clips = <int, EpisodeClip>{};
+    var indexed = false;
     if (id.startsWith('anilist:')) {
       clips.addAll(await metadata.clips(id, resolveSeason: false));
+      if (clips.isEmpty) {
+        clips.addAll(await metadata.clips(id, displayFallback: true));
+        indexed = true;
+      }
     } else if (id.startsWith('tmdb:tv:')) {
       final tmdb = int.tryParse(id.split(':').last);
       if (tmdb == null) return;
       final anime = await cache.getAnime(id);
-      if (anime == null) return;
+      if (anime == null || anime.episodes.isEmpty) return;
       final selected = visibleSeason ?? anime.episodes.first.seasonNumber;
       for (final e in anime.episodes) {
         if (e.seasonNumber != selected || selected <= 0) continue;
@@ -133,7 +138,7 @@ extension CatalogEnrichment on LocalCatalog {
     final portable = id.startsWith('tmdb:');
     String key(int n, EpisodeReference? ref) =>
         portable ? '$id:s${ref!.season}:e${ref.episode}' : '$id:s1:e$n';
-    if (!portable && visibleEpisode == null) {
+    if (!portable && !indexed) {
       await _writeClips(id, {
         for (final e in clips.entries)
           if (e.value.image != null || e.value.title != null)
@@ -145,7 +150,9 @@ extension CatalogEnrichment on LocalCatalog {
       });
       if (await cache.getAnime(id) case final anime?) yield anime;
     }
-    if (!portable && clips.values.every((clip) => clip.reference == null)) {
+    if (!portable &&
+        !indexed &&
+        clips.values.every((clip) => clip.reference == null)) {
       clips.addAll(await metadata.clips(id));
     }
     final first = clips.values.map((c) => c.reference).nonNulls.firstOrNull;
@@ -216,7 +223,16 @@ extension CatalogEnrichment on LocalCatalog {
       for (final row in rows) {
         final item = updates[row.id];
         if (item == null) continue;
-        final title = row.titleFr ?? item.title;
+        var title = row.titleFr ?? item.title;
+        // Une ancienne valeur de repli anglaise peut déjà occuper titleFr.
+        if (item.title != null &&
+            title != item.title &&
+            (title == row.title ||
+                frenchEpisodeSummary(item.title) != null &&
+                    frenchEpisodeSummary(title) == null)) {
+          final edit = (await getEpisodeOverride(row.id)).valueOrNull;
+          if (edit != null) title = edit.title ?? item.title;
+        }
         final previous = row.stillImageUrl;
         var still = previous ?? item.image;
         // Ne promouvoir qu'une miniature du même fichier, jamais une autre

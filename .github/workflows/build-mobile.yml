@@ -8,6 +8,7 @@ on:
       - 'app/assets/**'
       - 'app/ios/**'
       - 'app/android/**'
+      - 'app/mobile_stream/**'
       - 'app/pubspec.*'
       - '.github/workflows/build-mobile.yml'
   workflow_dispatch:
@@ -36,6 +37,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: app/mobile_stream/go.mod
+          cache-dependency-path: app/mobile_stream/go.sum
+      - name: Tester le moteur et compiler pour Android ARM64
+        env:
+          ANDROID_NDK_HOME: ''
+        run: |
+          go -C mobile_stream test -tags nosqlite,purego_utp ./...
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
+          bash mobile_stream/build.sh android
       - uses: subosito/flutter-action@v2.23.0
         with:
           flutter-version: '3.47.4'
@@ -50,7 +62,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify "$apk"
           "$tools/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'
-          unzip -t "$apk" assets/flutter_assets/assets/branding/nyanim-mark.png lib/arm64-v8a/libmpv.so
+          unzip -t "$apk" assets/flutter_assets/assets/branding/nyanim-mark.png lib/arm64-v8a/libmpv.so lib/arm64-v8a/libnyanim.so
           unzip -Z1 "$apk" > "$RUNNER_TEMP/entries.txt"
           for asset in assets/welcome/*.webp; do
             grep -Fxq "assets/flutter_assets/$asset" "$RUNNER_TEMP/entries.txt"
@@ -77,6 +89,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: app/mobile_stream/go.mod
+          cache-dependency-path: app/mobile_stream/go.sum
+      - name: Compiler le moteur pour iPhone
+        run: bash mobile_stream/build.sh ios
       - uses: subosito/flutter-action@v2.23.0
         with:
           flutter-version: '3.47.4'
@@ -88,6 +106,9 @@ jobs:
         run: |
           flutter build ios --release --no-codesign --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER"
           bundle=build/ios/iphoneos/Runner.app
+          nm -gU "$bundle/Runner" > "$RUNNER_TEMP/symbols.txt"
+          grep -F '_NyanimStart' "$RUNNER_TEMP/symbols.txt"
+          grep -F '_NyanimStop' "$RUNNER_TEMP/symbols.txt"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$bundle/Info.plist")" = Nyanim
           test -s "$bundle/Frameworks/App.framework/flutter_assets/assets/branding/nyanim-mark.png"
           for asset in assets/welcome/*.webp; do

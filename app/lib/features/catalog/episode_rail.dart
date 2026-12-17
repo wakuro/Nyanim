@@ -83,7 +83,6 @@ class _EpisodeRailState extends State<_EpisodeRail> {
       final start = episodes.indexWhere((e) => e.id == widget.resume?.id);
       _controller = ScrollController(
         initialScrollOffset: start > 0 ? start * extent : 0,
-        keepScrollOffset: false,
       );
     }
     return Padding(
@@ -91,6 +90,9 @@ class _EpisodeRailState extends State<_EpisodeRail> {
       child: SizedBox(
         height: EpisodeTile.railExtentFor(width, scale),
         child: CustomScrollView(
+          // Le passage en paysage du lecteur démonte le rail. Restaurer la
+          // position choisie même si la reprise a changé pendant la lecture.
+          key: PageStorageKey((episodes.first.id, extent)),
           scrollDirection: Axis.horizontal,
           controller: _controller,
           slivers: [

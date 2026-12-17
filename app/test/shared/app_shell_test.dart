@@ -11,7 +11,9 @@ import 'package:anima/domain/entities/user.dart';
 import 'package:anima/domain/repositories/settings_repository.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/features/search/browse_index.dart';
+import 'package:anima/features/catalog/catalog_controller.dart';
 import 'package:anima/features/catalog/menus/anime_menu.dart';
+import 'package:anima/features/home/widgets/hero_carousel.dart';
 import 'package:anima/features/settings/playback_settings_dialog.dart';
 import 'package:anima/features/simulcast/simulcast_screen.dart';
 import 'package:anima/features/sync/sync_scheduler.dart';
@@ -445,6 +447,130 @@ void main() {
       expect(router.state.uri.path, '/profile');
     },
   );
+
+  testWidgets('Android revient aux onglets précédents puis à l’accueil', (
+    t,
+  ) async {
+    await shell(t, width: 390, location: '/home', guest: true);
+    for (final label in ['Explorer', 'Planning', 'Planning']) {
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+    }
+    for (final path in ['/browse', '/home']) {
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(router.state.uri.path, path);
+    }
+    expect(router.canPop(), isFalse);
+    expect(await router.routerDelegate.popRoute(), isFalse);
+  });
+
+  testWidgets('Android retrouve l’accueil depuis le profil et un lien direct', (
+    t,
+  ) async {
+    await shell(t, width: 390, location: '/home', guest: true);
+    await t.tap(find.byTooltip('Profil local'));
+    await t.pumpAndSettle();
+    expect(router.canPop(), isTrue);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(router.state.uri.path, '/home');
+    router.go('/catalog/a');
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(router.state.uri.path, '/home');
+  });
+
+  testWidgets(
+    'balayage des onglets dans les deux sens, sans boucle ni doublon',
+    (t) async {
+      await shell(t, width: 390, location: '/home', guest: true);
+      for (final (dx, path) in [
+        (170, '/home'),
+        (-30, '/home'),
+        (-170, '/browse'),
+        (-170, '/simulcast'),
+        (-170, '/library'),
+        (-170, '/library'),
+        (170, '/simulcast'),
+        (170, '/browse'),
+        (170, '/home'),
+      ]) {
+        await t.dragFrom(const Offset(195, 300), Offset(dx.toDouble(), 0));
+        await t.pumpAndSettle();
+        expect(router.state.uri.path, path);
+      }
+      expect(router.canPop(), isFalse);
+    },
+  );
+
+  testWidgets(
+    'la galerie, les rails et le défilement vertical gardent leurs gestes',
+    (t) async {
+      final rail = ScrollController();
+      addTearDown(rail.dispose);
+      await shell(
+        t,
+        width: 390,
+        location: '/home',
+        guest: true,
+        overrides: [
+          animeStateProvider.overrideWith((_, _) => Stream.value(null)),
+        ],
+        content: ListView(
+          children: [
+            HeroCarousel(
+              interval: null,
+              items: [
+                for (final id in ['Aube', 'Été'])
+                  AnimeCard(
+                    id: id,
+                    canonicalTitle: id,
+                    kind: 'tv',
+                    status: 'finished',
+                  ),
+              ],
+              onOpen: (_) {},
+              onPlay: (_) {},
+            ),
+            SizedBox(
+              height: 80,
+              child: ListView(
+                controller: rail,
+                scrollDirection: Axis.horizontal,
+                children: const [SizedBox(width: 900)],
+              ),
+            ),
+            const SizedBox(height: 600),
+          ],
+        ),
+      );
+      await t.dragFrom(const Offset(260, 180), const Offset(-170, 0));
+      await t.pumpAndSettle();
+      expect(find.text('Été'), findsOneWidget);
+      expect(router.state.uri.path, '/home');
+      await t.drag(find.byType(ListView).last, const Offset(-170, 0));
+      await t.pumpAndSettle();
+      expect(rail.offset, greaterThan(0));
+      await t.dragFrom(const Offset(220, 400), const Offset(-20, -180));
+      await t.pumpAndSettle();
+      expect(router.state.uri.path, '/home');
+    },
+  );
+
+  testWidgets('aucun balayage d’onglet sur bureau ou fiche', (t) async {
+    await shell(t, location: '/browse');
+    await t.dragFrom(const Offset(250, 300), const Offset(-180, 0));
+    await t.pumpAndSettle();
+    expect(router.state.uri.path, '/browse');
+    t.view.physicalSize = const Size(390, 720);
+    router.push<void>('/catalog/a');
+    await t.pumpAndSettle();
+    await t.dragFrom(const Offset(250, 300), const Offset(-180, 0));
+    await t.pumpAndSettle();
+    expect(router.state.uri.path, '/catalog/a');
+  });
 
   testWidgets('la fiche portrait occupe aussi les zones des deux barres', (
     tester,

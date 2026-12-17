@@ -46,6 +46,7 @@ List<ContextMenuEntry> buildAnimeMenu(
   WidgetRef ref, {
   required AnimeCard card,
   VoidCallback? onOpen,
+  String? episodeId,
 }) {
   final states = ref.read(menuStatesProvider).valueOrNull;
   final etat = states?[card.id];
@@ -55,6 +56,7 @@ List<ContextMenuEntry> buildAnimeMenu(
       ?.where((i) => i.animeId == card.id)
       .firstOrNull;
   final favori = etat?.isFavorite ?? false;
+  final play = reprise?.episodeId ?? episodeId;
   final messenger = ScaffoldMessenger.maybeOf(context);
 
   Future<void> modifier(LibraryWrite write) async {
@@ -147,9 +149,9 @@ List<ContextMenuEntry> buildAnimeMenu(
       label: reprise == null ? 'Lire' : 'Reprendre',
       icon: Icons.play_arrow_rounded,
       trailing: reprise?.label,
-      onTap: () => reprise == null
-          ? context.go('/catalog/${card.id}?autoplay=1', extra: card)
-          : context.go('/player/${reprise.episodeId}?animeId=${card.id}'),
+      onTap: () => play == null
+          ? context.push('/catalog/${card.id}?autoplay=1', extra: card)
+          : context.push('/player/$play?animeId=${card.id}'),
     ),
     if (onOpen != null ||
         GoRouter.maybeOf(context)?.state.uri.path != '/catalog/${card.id}')
@@ -267,18 +269,25 @@ class AnimeContextMenu extends ConsumerWidget {
     required this.card,
     required this.child,
     this.onOpen,
+    this.episodeId,
   });
 
   final AnimeCard card;
   final Widget child;
   final VoidCallback? onOpen;
+  final String? episodeId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.listen(menuStatesProvider, (_, _) {});
     return ContextMenuRegion(
-      entriesBuilder: () =>
-          buildAnimeMenu(context, ref, card: card, onOpen: onOpen),
+      entriesBuilder: () => buildAnimeMenu(
+        context,
+        ref,
+        card: card,
+        onOpen: onOpen,
+        episodeId: episodeId,
+      ),
       child: child,
     );
   }

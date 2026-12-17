@@ -11,7 +11,7 @@ class _LibraryDiscovery extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     void browse() {
       _clearFilters(ref);
-      context.go('/browse');
+      AppShell.navigate(context, '/browse');
     }
 
     final covers =

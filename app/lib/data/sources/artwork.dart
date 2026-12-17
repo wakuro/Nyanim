@@ -56,7 +56,7 @@ class _Recent<K, V> {
 }
 
 String? _tvdb(dynamic value) {
-  final url = _text(value);
+  final url = _text(value)?.replaceFirst(RegExp(r'^http://'), 'https://');
   return url != null &&
           RegExp(
             r'^https://artworks\.thetvdb\.com/banners/[\w./-]+\.(jpg|jpeg|png|webp)$',
@@ -97,6 +97,16 @@ Document _verified(String source, String path) {
 
 bool _fr(Document doc) =>
     doc.documentElement?.attributes['lang']?.split('-').first == 'fr';
+
+String? _frenchMeta(Document doc, String name) => _fr(doc)
+    ? _text(
+        doc.querySelector('meta[property="og:$name"]')?.attributes['content'],
+      )
+    : null;
+
+String? _frenchSynopsis(Document doc) =>
+    frenchEpisodeSummary(_description(_frenchMeta(doc, 'description')));
+
 String? _description(String? text) {
   final value = _text(text);
   if (value == null ||
@@ -184,13 +194,6 @@ int _logoLanguage(String? language) => language == 'fr'
 Future<_Gallery> _gallery(String source, String path, int? season) =>
     Isolate.run(() {
       final doc = _verified(source, path);
-      String? meta(String name) => _fr(doc)
-          ? _text(
-              doc
-                  .querySelector('meta[property="og:$name"]')
-                  ?.attributes['content'],
-            )
-          : null;
       final images = <_Visual>[];
       final parts = path.split('/');
       final type = parts[1];
@@ -224,8 +227,8 @@ Future<_Gallery> _gallery(String source, String path, int? season) =>
         );
       }
       return (
-        title: meta('title'),
-        synopsis: _description(meta('description')),
+        title: _frenchMeta(doc, 'title'),
+        synopsis: _frenchSynopsis(doc),
         french: _fr(doc),
         images: images,
         alternatives: const [..._latin, 'ja']
@@ -383,9 +386,16 @@ extension _ArtworkLookup on MetadataClient {
       }
       if (logo != null) break;
     }
+    // La fiche déjà vérifiée peut être traduite alors que sa galerie ne l'est pas.
+    final identity = number > 0 && !invalidPage
+        ? await _identity(type, number)
+        : null;
+    final title = identity?.titleFr ?? main?.title;
+    final french = _text(body?['titles']?['fr']);
+    final english = _text(body?['titles']?['en']);
     return PublicArtwork(
-      title: main?.title ?? _text(body?['titles']?['fr']),
-      synopsis: main?.synopsis,
+      title: title == english && french != null ? french : title ?? french,
+      synopsis: identity?.synopsisFr ?? main?.synopsis,
       banner: banner?.url,
       pixels: banner?.pixels ?? 0,
       uhd: banner?.uhd ?? false,
@@ -399,46 +409,62 @@ extension _ArtworkLookup on MetadataClient {
   }
 }
 
-Future<Map<int, EpisodeText>> _parseSeason(
-  String source,
-  String path,
-) => Isolate.run(() {
-  final doc = _verified(source, path);
-  final result = <int, EpisodeText>{};
-  if (!_fr(doc)) return result;
-  for (final card in doc.querySelectorAll('.card[data-url]')) {
-    final url = Uri.tryParse(card.attributes['data-url']!);
-    final number = int.tryParse(url?.pathSegments.lastOrNull ?? '');
-    if (number == null ||
-        url == null ||
-        url.hasAuthority ||
-        url.hasScheme ||
-        number <= 0 ||
-        !_samePage(
-          Uri.https('www.themoviedb.org', url.pathSegments.take(4).join('/')),
-          path,
-        ) ||
-        url.pathSegments.length != 6 ||
-        url.pathSegments[4] != 'episode') {
-      continue;
-    }
-    final src = card.querySelector('img.backdrop')?.attributes['src'] ?? '';
-    final file = RegExp(
-      r'^https://media\.themoviedb\.org/t/p/\w+/([\w-]+\.jpg)$',
-    ).firstMatch(src)?[1];
-    final paragraph = card.querySelector('.overview p');
-    var node = paragraph;
-    while (node != null && !node.attributes.containsKey('lang')) {
-      node = node.parent;
-    }
-    final language = _language(node?.attributes['lang']);
-    result[number] = (
-      title: _text(card.querySelector('h3 a')?.text),
-      synopsis: language == 'fr'
-          ? frenchEpisodeSummary(_description(paragraph?.text))
-          : null,
-      image: file == null ? null : 'https://image.tmdb.org/t/p/original/$file',
-    );
+final _stillFile = RegExp(
+  r'^https?://(?:media\.themoviedb\.org|image\.tmdb\.org)/t/p/\w+/([\w-]+\.(?:jpg|jpeg|png|webp))$',
+);
+
+String? _still(String? source) {
+  for (final candidate in source?.split(',') ?? const <String>[]) {
+    final file = _stillFile.firstMatch(candidate.trim().split(' ').first)?[1];
+    if (file != null) return 'https://image.tmdb.org/t/p/original/$file';
   }
-  return result;
-});
+  return null;
+}
+
+Future<Map<int, EpisodeText>> _parseSeason(String source, String path) =>
+    Isolate.run(() {
+      final doc = _verified(source, path);
+      final result = <int, EpisodeText>{};
+      final french = _fr(doc);
+      for (final card in doc.querySelectorAll('.card[data-url]')) {
+        final url = Uri.tryParse(card.attributes['data-url']!);
+        final number = int.tryParse(url?.pathSegments.lastOrNull ?? '');
+        if (number == null ||
+            url == null ||
+            url.hasAuthority ||
+            url.hasScheme ||
+            number <= 0 ||
+            !_samePage(
+              Uri.https(
+                'www.themoviedb.org',
+                url.pathSegments.take(4).join('/'),
+              ),
+              path,
+            ) ||
+            url.pathSegments.length != 6 ||
+            url.pathSegments[4] != 'episode') {
+          continue;
+        }
+        final image = card.querySelector('img.backdrop')?.attributes;
+        final title = card.querySelector('h3 a');
+        final paragraph = card.querySelector('.overview p');
+        bool translated(Element? node) {
+          while (node != null && !node.attributes.containsKey('lang')) {
+            node = node.parent;
+          }
+          return french && _language(node?.attributes['lang']) == 'fr';
+        }
+
+        result[number] = (
+          title: translated(title) ? _text(title?.text) : null,
+          synopsis: translated(paragraph)
+              ? frenchEpisodeSummary(_description(paragraph?.text))
+              : null,
+          image:
+              _still(image?['src']) ??
+              _still(image?['data-src']) ??
+              _still(image?['srcset']),
+        );
+      }
+      return result;
+    });

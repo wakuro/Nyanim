@@ -234,7 +234,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       detail: guest
                           ? 'Historique et statistiques sur cet appareil en mode invité'
                           : 'Historique et statistiques de visionnage',
-                      onTap: () => context.go('/profile'),
+                      onTap: () => AppShell.navigate(context, '/profile'),
                     ),
                     if (!guest) ...[
                       const Divider(height: Space.md),

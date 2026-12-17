@@ -329,7 +329,7 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
       _playRequested = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-        context.go('/player/${resume.id}?animeId=${widget.animeId}');
+        context.push('/player/${resume.id}?animeId=${widget.animeId}');
       });
     }
     final header = _Header(
@@ -393,8 +393,8 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
               episode: episode,
               progress: progress[episode.id],
               tone: tone,
-              onPlay: () => context.go(player),
-              onChangeSource: () => context.go('$player&sources=1'),
+              onPlay: () => context.push(player),
+              onChangeSource: () => context.push('$player&sources=1'),
             );
           },
         ),
@@ -859,7 +859,7 @@ class _Header extends ConsumerWidget {
       for (final genre in genres.take(6))
         ClayChip(
           label: portrait ? genreLabel(genre) : genre,
-          onTap: () => context.go(
+          onTap: () => context.push(
             Uri(path: '/browse', queryParameters: {'g': genre}).toString(),
           ),
         ),
@@ -898,7 +898,11 @@ class _Header extends ConsumerWidget {
     );
     final art = fallbackCard == null
         ? poster
-        : AnimeContextMenu(card: fallbackCard!, child: poster);
+        : AnimeContextMenu(
+            card: fallbackCard!,
+            episodeId: resume?.id,
+            child: poster,
+          );
     final actions = _Actions(
       continuous: continuous,
       film: film,
@@ -1380,7 +1384,7 @@ class _Actions extends StatelessWidget {
           variant: ClayVariant.primary,
           onPressed: resume == null
               ? null
-              : () => context.go('/player/${resume!.id}?animeId=$animeId'),
+              : () => context.push('/player/${resume!.id}?animeId=$animeId'),
         ),
         if (film && resume != null)
           ClayButton(
@@ -1388,8 +1392,9 @@ class _Actions extends StatelessWidget {
             expand: stackPlayback,
             icon: Icons.tune_rounded,
             wrapLabel: true,
-            onPressed: () =>
-                context.go('/player/${resume!.id}?animeId=$animeId&sources=1'),
+            onPressed: () => context.push(
+              '/player/${resume!.id}?animeId=$animeId&sources=1',
+            ),
           ),
         LibraryAction(animeId: animeId, state: state),
         if ((state?.totalWatchTimeSeconds ?? 0) > 0)

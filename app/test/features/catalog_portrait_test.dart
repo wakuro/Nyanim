@@ -70,9 +70,14 @@ void main() {
     final router = GoRouter(
       initialLocation: '/catalog/$_id',
       routes: [
-        GoRoute(
-          path: '/catalog/:id',
-          builder: (_, _) => const Scaffold(body: CatalogScreen(animeId: _id)),
+        ShellRoute(
+          builder: (_, _, child) => Scaffold(body: child),
+          routes: [
+            GoRoute(
+              path: '/catalog/:id',
+              builder: (_, _) => const CatalogScreen(animeId: _id),
+            ),
+          ],
         ),
         GoRoute(
           path: '/player/:id',
@@ -163,9 +168,19 @@ void main() {
     expect(warmed, isNot(contains('e28')));
     await t.drag(current, const Offset(-240, 0));
     await t.pumpAndSettle();
-    await t.tap(find.text('5. Traversée 5'));
+    final fifth = find.text('5. Traversée 5');
+    final position = t.getTopLeft(fifth);
+    await t.tap(fifth);
     await t.pumpAndSettle();
     expect(find.text('/player/e5?animeId=$_id'), findsOneWidget);
+    // Le plein écran du lecteur impose temporairement le paysage.
+    t.view.physicalSize = const Size(844, 390);
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    t.view.physicalSize = const Size(390, 844);
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(fifth), position);
   });
 
   testWidgets(
@@ -184,6 +199,9 @@ void main() {
       await t.tap(find.text('Lire · Ép. 1'));
       await t.pumpAndSettle();
       expect(find.text('/player/special?animeId=$_id'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.text('1. Hors-série'), findsOneWidget);
     },
   );
 
@@ -206,6 +224,20 @@ void main() {
       expect(find.text('/player/e3?animeId=$_id'), findsOneWidget);
     },
   );
+
+  testWidgets('Lire dans le menu revient à la même fiche sans la dédoubler', (
+    t,
+  ) async {
+    await render(t);
+    await t.tap(find.byTooltip('Plus d’options'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Lire'));
+    await t.pumpAndSettle();
+    expect(find.text('/player/e3?animeId=$_id'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.byType(CatalogScreen, skipOffstage: false), findsOneWidget);
+  });
 
   testWidgets('liste, favori et menus de correction accessibles au toucher', (
     t,

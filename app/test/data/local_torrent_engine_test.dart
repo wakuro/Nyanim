@@ -6,6 +6,7 @@ import 'package:anima/data/local/local_torrent_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final _runtime = Platform.environment['NYANIM_TEST_RUNTIME'];
+final _mobile = Platform.environment['NYANIM_TEST_MOBILE'];
 
 Future<String> _seed(String input) async {
   final node = Platform.isWindows ? 'node.exe' : 'node';
@@ -52,6 +53,72 @@ Future<void> _expectRange(Uri url, int byte) async {
 }
 
 void main() {
+  test('moteur mobile natif, lot et accès aléatoire signé', () async {
+    final engine = LocalTorrentEngine(nativeLibrary: _mobile);
+    addTearDown(engine.dispose);
+    final magnet = await _seed(
+      "[video('S02E01.mkv', 11),video('S02E02.mkv', 22)]",
+    );
+    final result = await engine.prepare(magnet, season: 2, episode: 2);
+    expect(result.errorOrNull, isNull);
+    final url = Uri.parse(result.valueOrNull!.url);
+    expect(url.host, '127.0.0.1');
+    await _expectRange(url, 22);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final denied = await client.getUrl(url.replace(query: 'token=invalid'));
+    expect((await denied.close()).statusCode, HttpStatus.forbidden);
+    final ambiguous = await engine.prepare(magnet, season: 2);
+    expect(ambiguous.errorOrNull, isA<TorrentFileSelectionRequired>());
+    final selected = await engine.prepare(magnet, fileIndex: 0);
+    await _expectRange(Uri.parse(selected.valueOrNull!.url), 11);
+    engine.dispose();
+    expect((await engine.prepare(magnet)).isErr, isTrue);
+  }, skip: _runtime == null || _mobile == null);
+
+  final film = Platform.environment['NYANIM_TEST_FILM'];
+  test('le moteur mobile sert une vidéo décodable avec reprise', () async {
+    final engine = LocalTorrentEngine(nativeLibrary: _mobile);
+    addTearDown(engine.dispose);
+    final magnet = await _seed(jsonEncode(film));
+    final result = await engine.prepare(
+      magnet,
+      season: 1,
+      episode: 1,
+      position: .5,
+    );
+    expect(result.errorOrNull, isNull);
+    final decoded = await Process.run('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-ss',
+      '3',
+      '-i',
+      result.valueOrNull!.url,
+      '-frames:v',
+      '1',
+      '-f',
+      'md5',
+      '-',
+    ]);
+    expect(decoded.exitCode, 0, reason: decoded.stderr.toString());
+    final reference = await Process.run('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-ss',
+      '3',
+      '-i',
+      film!,
+      '-frames:v',
+      '1',
+      '-f',
+      'md5',
+      '-',
+    ]);
+    expect(reference.exitCode, 0);
+    expect(decoded.stdout, reference.stdout);
+  }, skip: _runtime == null || _mobile == null || film == null);
+
   test(
     'un moteur absent donne une erreur sans repli vers le serveur',
     () async {

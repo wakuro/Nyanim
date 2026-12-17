@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import '../../../core/platform/viewport.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/episode.dart';
 import '../../../domain/version_policy.dart';
@@ -50,6 +51,7 @@ class SourcePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final theme = Theme.of(context);
+    final compact = isPhoneSize(MediaQuery.sizeOf(context));
     final versions = <String, EpisodeSource>{
       for (final s in sources.candidates)
         if (verified[s.id]?.isNotEmpty ?? true) s.id: s,
@@ -81,17 +83,23 @@ class SourcePanel extends StatelessWidget {
         filter: ImageFilter.blur(sigmaX: 32, sigmaY: 32),
         child: Container(
           width: 420,
+          padding: MediaQuery.paddingOf(context),
           color: p.surface.withValues(alpha: 0.92),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  Space.lg,
-                  Space.lg,
-                  Space.md,
-                  Space.md,
-                ),
+                padding: compact
+                    ? const EdgeInsets.symmetric(
+                        horizontal: Space.sm,
+                        vertical: Space.xxs,
+                      )
+                    : const EdgeInsets.fromLTRB(
+                        Space.lg,
+                        Space.lg,
+                        Space.md,
+                        Space.md,
+                      ),
                 child: Row(
                   children: [
                     Expanded(
@@ -100,22 +108,28 @@ class SourcePanel extends StatelessWidget {
                         children: [
                           Text(
                             'Sources et langues',
-                            style: theme.textTheme.headlineSmall,
+                            maxLines: compact ? 1 : null,
+                            overflow: TextOverflow.ellipsis,
+                            style: compact
+                                ? theme.textTheme.titleMedium
+                                : theme.textTheme.headlineSmall,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${rows.length} version'
-                            '${rows.length > 1 ? 's' : ''} '
-                            'disponible${rows.length > 1 ? 's' : ''}',
-                            style: theme.textTheme.bodySmall,
-                          ),
+                          if (!compact) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${rows.length} version'
+                              '${rows.length > 1 ? 's' : ''} '
+                              'disponible${rows.length > 1 ? 's' : ''}',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
                         ],
                       ),
                     ),
                     ClayIconButton(
                       icon: Icons.close_rounded,
                       variant: ClayVariant.ghost,
-                      size: 38,
+                      size: compact ? 48 : 38,
                       tooltip: 'Fermer',
                       onPressed: onClose,
                     ),
@@ -125,11 +139,7 @@ class SourcePanel extends StatelessWidget {
               Divider(color: p.hairline, height: 1),
               Expanded(
                 child: ListView(
-                  padding: EdgeInsets.all(
-                    MediaQuery.sizeOf(context).width < 420
-                        ? Space.sm
-                        : Space.lg,
-                  ),
+                  padding: EdgeInsets.all(compact ? Space.sm : Space.lg),
                   children: [
                     if (onInlineAudioSwitch != null &&
                         available.isNotEmpty) ...[
@@ -145,7 +155,8 @@ class SourcePanel extends StatelessWidget {
                         runSpacing: Space.xs,
                         children: [
                           for (final lang in available)
-                            ClayChip(
+                            _LanguageChoice(
+                              compact: compact,
                               label: legacy
                                   ? lang.toUpperCase()
                                   : versionLabel(lang),
@@ -171,7 +182,8 @@ class SourcePanel extends StatelessWidget {
                         runSpacing: Space.xs,
                         children: [
                           for (final lang in elsewhere)
-                            ClayChip(
+                            _LanguageChoice(
+                              compact: compact,
                               label: legacy
                                   ? lang.toUpperCase()
                                   : versionLabel(lang),
@@ -220,6 +232,35 @@ class SourcePanel extends StatelessWidget {
       ),
     );
   }
+}
+
+class _LanguageChoice extends StatelessWidget {
+  const _LanguageChoice({
+    required this.compact,
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.selected = false,
+  });
+  final bool compact;
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    selected: selected,
+    child: ConstrainedBox(
+      constraints: BoxConstraints(minHeight: compact ? 48 : 0),
+      child: ClayChip(
+        label: label,
+        icon: icon,
+        selected: selected,
+        onTap: onTap,
+      ),
+    ),
+  );
 }
 
 class _GroupTitle extends StatelessWidget {
@@ -329,7 +370,9 @@ class _SourceRow extends StatelessWidget {
                       if (s.videoCodec.isNotEmpty) s.videoCodec.toUpperCase(),
                       if (s.sizeBytes > 0) _size(s.sizeBytes),
                     ].join(' · '),
-                    style: theme.textTheme.bodySmall,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: selected ? p.accentGlow : p.textLow,
+                    ),
                   ),
                 ],
               ),

@@ -180,10 +180,7 @@ class AuthRepositoryImpl implements AuthRepository {
       final source = (await LocalSettingsRepository(
         guest,
       ).getPreferences()).valueOrNull;
-      final ids = (prefs.getStringList('local.taste.$guest') ?? [])
-          .where((id) => id.startsWith('+'))
-          .map((id) => id.substring(1))
-          .toList();
+      final ids = FirstRunStore.initialIds(prefs, guest);
       if (source?.onboardingCompleted != true ||
           ids.length < 3 ||
           ids.length > 5 ||
@@ -209,15 +206,12 @@ class AuthRepositoryImpl implements AuthRepository {
           attempt != _authAttempt) {
         return;
       }
-      final ids =
-          (data['initial_likes'] as List?)?.whereType<String>().toSet() ?? {};
+      final ids = FirstRunStore.selectionIds(data['initial_likes']);
       final language = Preferences.preferredVersion(
         (data['preferred_langs'] as List).whereType<String>(),
       );
-      if (ids.length >= 3 && ids.length <= 5) {
-        await prefs.setStringList('local.taste.$profile', [
-          for (final id in ids) '+$id',
-        ]);
+      if (ids.isNotEmpty) {
+        await FirstRunStore.rememberSelection(prefs, profile, ids);
       }
       await LocalSettingsRepository(profile).completeOnboarding(
         preferredLangs: [language],

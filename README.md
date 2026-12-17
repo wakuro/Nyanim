@@ -13,7 +13,7 @@
 
 ## Au premier lancement
 
-Choisis la **VOSTFR** ou la **VF**, puis sélectionne **trois à cinq œuvres que tu as déjà vues et aimées**. Dix-huit affiches sont disponibles hors ligne. La recherche complète cette sélection avec les titres du catalogue. Ces choix personnalisent tes recommandations sans créer de fausses reprises ni modifier ton temps de visionnage. Si tu as déjà un profil sur cet appareil, tu retrouves directement ton accueil.
+Choisis la **VOSTFR** ou la **VF**, puis sélectionne **trois à cinq œuvres que tu as déjà vues et aimées**. Dix-huit affiches sont disponibles hors ligne. La recherche complète cette sélection avec les titres du catalogue. Ces choix personnalisent tes recommandations et rejoignent les œuvres terminées de ta bibliothèque sans modifier ton temps de visionnage ni écraser une reprise. Si tu as déjà un profil sur cet appareil, tu retrouves directement ton accueil.
 
 ![Langue de lecture, choix des œuvres et compte facultatif sur téléphone](docs/images/premier-lancement.jpg)
 
@@ -63,7 +63,7 @@ Sur téléphone, balaie les affiches ou touche celle d’à côté pour la centr
 
 Depuis la fiche, fais défiler les épisodes de la saison. Dans **Explorer**, filtre par genre ou par format. Le **Planning** distingue les horaires estimés. Retrouve tes séries et tes films dans **Bibliothèque**, et ton historique en touchant l’icône du profil depuis l’accueil.
 
-Sur Android et iOS, la lecture passe actuellement par une API personnelle compatible. Tu peux en ajouter plusieurs dans les réglages.
+Sur Android ARM64 et iPhone, le lecteur intégré utilise le réseau pair à pair. Les autres pairs voient ton adresse IP et la lecture peut consommer beaucoup de données mobiles. Une API personnelle reste facultative. Touche la vidéo pour afficher les commandes, touche deux fois à gauche ou à droite pour reculer ou avancer de dix secondes. Le geste de retour te ramène à l’écran précédent.
 
 **Android ARM64 :** [télécharge la dernière version de test](https://nightly.link/wakuro/Nyanim/workflows/build-mobile.yml/main/Nyanim-1.0.2-Android-arm64.zip), extrais le fichier `.apk` du ZIP et ouvre-le sur ton téléphone. L’APK utilise une clé de test temporaire : pour conserver les données locales entre mises à jour, compile avec la même clé.
 

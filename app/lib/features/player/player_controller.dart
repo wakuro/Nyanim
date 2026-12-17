@@ -132,7 +132,13 @@ class PlayerSession {
   PlayerSession(this.episodeId, {Player? backend})
     : player =
           backend ??
-          Player(configuration: const PlayerConfiguration(libass: true)) {
+          Player(
+            configuration: const PlayerConfiguration(
+              libass: true,
+              libassAndroidFont: 'assets/fonts/Inter.ttf',
+              libassAndroidFontName: 'Inter',
+            ),
+          ) {
     _clientSessionId = 'session-${DateTime.now().microsecondsSinceEpoch}';
     unawaited(_configureMpv());
   }

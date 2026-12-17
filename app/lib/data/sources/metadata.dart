@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
-import 'package:html/dom.dart' show Document;
+import 'package:html/dom.dart' show Document, Element;
 import 'package:html/parser.dart' as html;
 import 'package:pool/pool.dart';
 
@@ -231,7 +231,8 @@ class MetadataClient {
               // Une indisponibilité d’ani.zip ne bloque pas une fiche indexée.
             }
             final map = body?['mappings'] as _Json?;
-            if (map != null && map['type'] != type.toUpperCase()) {
+            if (map != null &&
+                !(movie ? map['type'] == 'MOVIE' : _seriesType(map['type']))) {
               throw const FormatException('Type inattendu');
             }
             final result = await _resolve(number, type, body);
@@ -259,16 +260,28 @@ class MetadataClient {
   Future<Map<int, EpisodeClip>> clips(
     String id, {
     bool resolveSeason = true,
+    bool displayFallback = false,
   }) async {
     final key = RegExp(r'^anilist:([1-9]\d*)$').firstMatch(id);
     if (key == null) return const {};
-    final data = await _mapping(key[1]!);
-    final mapping = data['mappings'];
+    final idNumber = int.parse(key[1]!);
+    final _Json data;
+    try {
+      data = await _mapping(key[1]!);
+    } on DioException {
+      return displayFallback ? _indexedClips(idNumber, null) : const {};
+    } on FormatException {
+      if (_mappingRetryAt?.isAfter(DateTime.now()) != true) rethrow;
+      return displayFallback ? _indexedClips(idNumber, null) : const {};
+    }
+    final mapping = data['mappings'] as _Json;
     final rows = data['episodes'];
-    if (mapping['type'] != 'TV' || rows is! _Json) return const {};
-    final show = resolveSeason
-        ? await _resolve(int.parse(key[1]!), 'tv', data)
-        : null;
+    if (!_seriesType(mapping['type'])) return const {};
+    if (rows == null || rows is _Json && rows.isEmpty) {
+      return displayFallback ? _indexedClips(idNumber, mapping) : const {};
+    }
+    if (rows is! _Json) return const {};
+    final show = resolveSeason ? await _resolve(idNumber, 'tv', data) : null;
     final result = <int, EpisodeClip>{};
     for (final entry in rows.entries) {
       final n = int.tryParse(entry.key);
@@ -285,6 +298,43 @@ class MetadataClient {
       );
     }
     return result;
+  }
+
+  // Une ONA récente peut n'avoir encore aucune ligne TVDB. Pour la fiche
+  // seulement, utiliser le découpage explicite de l'index, confirmé par IMDb.
+  Future<Map<int, EpisodeClip>> _indexedClips(int id, _Json? mapping) async {
+    final link = await _index.find(id, 'tv', mapping);
+    final number = link?.season;
+    final mal = _positive(mapping?['mal_id']);
+    final imdb = _text(mapping?['imdb_id']);
+    final tmdb = mapping?['themoviedb_id'];
+    if (link == null ||
+        !link.series ||
+        number == null ||
+        link.imdb == null ||
+        link.offset < 0 ||
+        (mal != null && link.mal != null && mal != link.mal) ||
+        (imdb != null && imdb != link.imdb) ||
+        (tmdb != null && '$tmdb' != '${link.tmdb}')) {
+      return const {};
+    }
+    final identity = await _identity('tv', link.tmdb);
+    if (identity?.imdb != link.imdb) return const {};
+    final texts = await season(link.tmdb, number);
+    return {
+      for (final entry in texts.entries)
+        if (entry.key > link.offset)
+          entry.key - link.offset: (
+            title: entry.value.title,
+            image: entry.value.image,
+            reference: (
+              tmdb: link.tmdb,
+              type: 'tv',
+              season: number,
+              episode: entry.key,
+            ),
+          ),
+    };
   }
 
   final _seasonPages = Pool(2);
@@ -640,6 +690,7 @@ int _seconds(DateTime time) => time.millisecondsSinceEpoch ~/ 1000;
 DateTime? _time(dynamic seconds) =>
     seconds is int ? DateTime.fromMillisecondsSinceEpoch(seconds * 1000) : null;
 int? _positive(dynamic n) => n is int && n > 0 ? n : null;
+bool _seriesType(dynamic value) => value == 'TV' || value == 'ONA';
 String? _text(dynamic s) =>
     s is String && s.trim().isNotEmpty ? s.trim() : null;
 
@@ -661,7 +712,10 @@ List<AnimeCard> _cards(Iterable<_Json> media) {
 
 AnimeCard? _card(_Json media) {
   final id = _positive(media['id']);
-  if (id == null || media['isAdult'] == true || media['format'] == 'MUSIC') {
+  if (id == null ||
+      (media['type'] != null && media['type'] != 'ANIME') ||
+      media['isAdult'] == true ||
+      media['format'] == 'MUSIC') {
     return null;
   }
   final title = media['title'];
@@ -722,6 +776,17 @@ final _episodeTitle = RegExp(
   caseSensitive: false,
 );
 
+String? _thumbnail(dynamic raw) {
+  final uri = Uri.tryParse(_text(raw) ?? '');
+  if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+  if (uri.scheme == 'https') return uri.toString();
+  if (uri.scheme == 'http' &&
+      RegExp(r'^img\d+\.ak\.crunchyroll\.com$').hasMatch(uri.authority)) {
+    return uri.replace(scheme: 'https').toString();
+  }
+  return null;
+}
+
 List<Episode> _episodes(
   String id,
   AnimeCard card,
@@ -739,7 +804,10 @@ List<Episode> _episodes(
     final match = _episodeTitle.firstMatch(_text(clip?['title']) ?? '');
     final n = int.tryParse(match?.group(1) ?? '');
     if (n != null && n > 0) {
-      clips[n] = (title: match!.group(2)!, thumbnail: _text(clip['thumbnail']));
+      clips[n] = (
+        title: match!.group(2)!,
+        thumbnail: _thumbnail(clip['thumbnail']) ?? clips[n]?.thumbnail,
+      );
     }
   }
   final dates = {
@@ -776,7 +844,7 @@ List<Episode> _episodes(
 
 const _cardFragment = r'''
 fragment Card on Media {
-  id isAdult title { romaji english native } format status(version: 2)
+  id type isAdult title { romaji english native } format status(version: 2)
   seasonYear startDate { year } averageScore duration episodes genres
   coverImage { extraLarge large color } bannerImage description(asHtml: false)
 }
@@ -836,7 +904,7 @@ query Detail($id: Int!, $now: Int!) {
   Media(id: $id, type: ANIME, isAdult: false) {
     ...Card season popularity studios(isMain: true) { nodes { name } }
     staff(perPage: 16, sort: RELEVANCE) { edges { role node { name { full } } } }
-    relations { edges { relationType node { type ...Card } } }
+    relations { edges { relationType node { ...Card } } }
     nextAiringEpisode { episode airingAt } streamingEpisodes { title thumbnail }
   }
   Page(perPage: 50) {

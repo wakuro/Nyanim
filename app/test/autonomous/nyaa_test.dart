@@ -34,9 +34,11 @@ String _item(
   int seeds = 18,
   String size = '1.5 GiB',
   DateTime? published,
+  String? guid,
 }) =>
     '''
 <item><title>$title</title><n:infoHash>${key * 40}</n:infoHash>
+${guid == null ? '' : '<guid>$guid</guid>'}
 ${published == null ? '' : '<pubDate>${HttpDate.format(published).replaceFirst('GMT', '-0000')}</pubDate>'}
 <n:seeders>$seeds</n:seeders><n:leechers>4</n:leechers><n:size>$size</n:size></item>''';
 
@@ -57,7 +59,9 @@ NyaaClient _client(
           Response<String>(
             requestOptions: options,
             statusCode: 200,
-            data: options.uri.queryParameters.containsKey('p')
+            data: options.uri.path.startsWith('/view/')
+                ? items
+                : options.uri.queryParameters.containsKey('p')
                 ? '<table class="torrent-list"><tbody>$items</tbody></table>'
                 : '<rss xmlns:n="https://nyaa.si/xmlns/nyaa"><channel>$items</channel></rss>',
           ),
@@ -115,6 +119,250 @@ void main() {
     count: 12,
   );
   final conan = _card('anilist:2', 'Case Closed');
+
+  const fool = Anime(
+    id: 'fool',
+    canonicalTitle: 'Fool Night',
+    titleNative: 'フールナイト',
+    kind: 'ona',
+    status: 'finished',
+    seasonYear: 2026,
+    numberOfEpisodes: 12,
+    episodes: [],
+  );
+  const seventh = Episode(id: 'fool:s1:e7', seasonNumber: 1, episodeNumber: 7);
+  final foolCard = _card('fool', 'Fool Night', year: 2026, count: 12);
+  String details(String key, String text) =>
+      '<div>Info hash:</div><div><kbd>${key * 40}</kbd></div><div id="torrent-description">$text</div>';
+
+  test('Fool Night : lot S01 sans numéro, VF et alternatives dans le flux français partagé', () async {
+    var french = 0;
+    final client = _client((uri) {
+      if (uri.queryParameters.containsKey('u')) return '';
+      final q = uri.queryParameters['q']!;
+      if (q.contains('vostfr|subfrench')) {
+        french++;
+        return _item(
+              'Fool Night S01 MULTi AD 1080p NF WEB-DL DDP5.1 x264-Tsundere-Raws (VF, FRENCH, SUBFRENCH, VOSTFR)',
+              'a',
+            ) +
+            _item('[Fans] Fool Night S01 (2026) SUBFRENCH 720p', 'b') +
+            _item('[Fans] Fool Night S01 (2001) VOSTFR', 'c') +
+            _item('Fool Night S01 VOSTFR', 'd', published: DateTime.utc(2002)) +
+            _item('Fool Night S01 Part 2 VOSTFR', 'e');
+      }
+      return _item('Fool Night S01E01-12 VF', 'f');
+    });
+    for (final n in [1, 7, 12]) {
+      final result = await client.sources(
+        fool,
+        Episode(id: '$n', seasonNumber: 1, episodeNumber: n),
+        _prefs,
+      );
+      expect(
+        result.candidates.map((s) => s.infoHash[0]),
+        unorderedEquals(['a', 'b', 'f']),
+      );
+      expect(result.defaultSource?.releaseGroup, 'Tsundere-Raws');
+      expect(result.defaultSource?.flags, contains('unbounded_batch'));
+    }
+    expect(french, 1);
+  });
+
+  test('Fool Night : preuves de pistes par fiche, partagées entre disponibilité et épisodes', () async {
+    final views = <String>[];
+    final client = _client((uri) {
+      if (uri.path.startsWith('/view/')) {
+        views.add(uri.path);
+        return switch (uri.path) {
+          '/view/2190740' => details(
+            'a',
+            '- `Audio Info:`\n**Japanese** (EAC3_[NF]) | EAC3\n\n- `Subtitles Info:`\n**English** (English_[NF]) | ASS\n**French** (French_[NF]) | ASS',
+          ),
+          '/view/2190607' => details(
+            'b',
+            '**Audio:** Japanese, English, French *(Opus 2.0)*\n**Subtitles:** English, French, French (Forced), Japanese',
+          ),
+          '/view/2190545' => details(
+            'c',
+            '* `Audios (2):` **Japanese**, DDP │ **English**, DDP\n* `Subtitles (33):` **English**, SRT │ **French**, SRT',
+          ),
+          _ => null,
+        };
+      }
+      if (uri.queryParameters.containsKey('u')) return '';
+      final q = uri.queryParameters['q']!;
+      if (!q.contains('multi') && !q.contains('batch')) return '';
+      return _item(
+            '[Erai-raws] Fool Night - 01 ~ 12 [1080p NF WEB-DL HEVC EAC3][MultiSub] [BATCH]',
+            'a',
+            guid: 'https://nyaa.si/view/2190740',
+          ) +
+          _item(
+            '[Trix] Fool Night S01 1080p NF WEB-DL Opus2.0 AV1 (Multi-Audio / Dual-Audio, Multi-Subs) (Season S1) (Batch)',
+            'b',
+            guid: 'https://nyaa.si/view/2190607',
+          ) +
+          _item(
+            'Fool Night S01 1080p NF WEB-DL DUAL DDP5.1 H.264-VARYG (Dual-Audio, Multi-Subs, Batch)',
+            'c',
+            guid: 'https://nyaa.si/view/2190545',
+          );
+    });
+    expect(await client.available([foolCard], _unknown), {'fool'});
+    final result = await client.sources(
+      fool,
+      seventh,
+      const Preferences(preferredLangs: ['vf']),
+    );
+    expect(result.defaultSource?.releaseGroup, 'Trix');
+    expect(result.defaultSource?.audioLangs, ['ja', 'fr']);
+    expect(
+      result.candidates
+          .where((s) => s.languageKind == 'vostfr')
+          .map((s) => s.releaseGroup),
+      unorderedEquals(['Erai-raws', 'VARYG']),
+    );
+    expect(views, hasLength(3));
+  });
+
+  test('MULTI : pas de preuve hors fiche, sans VO, forcés seuls, empreinte incohérente ou autre origine', () async {
+    final views = <String>[];
+    final client = _client((uri) {
+      if (uri.path.startsWith('/view/')) {
+        views.add(uri.toString());
+        return switch (uri.path) {
+          '/view/1' =>
+            '${details('a', 'Audio: Japanese\nSubtitles: English, French [Forced], French (Dubtitle)')}<p>Subtitles: French</p>',
+          '/view/2' => details('b', 'Audio: English\nSubtitles: French'),
+          '/view/3' => details('e', 'Audio: Japanese\nSubtitles: French'),
+          _ => null,
+        };
+      }
+      return [
+        for (final (i, key) in ['a', 'b', 'c', 'd', 'e'].indexed)
+          _item(
+            'Fool Night S01 1080p Multi-Subs',
+            key,
+            guid: 'https://${i == 4 ? 'evil.test' : 'nyaa.si'}/view/${i + 1}',
+          ),
+        _item('Other Night S01 MULTI', 'f', guid: 'https://nyaa.si/view/6'),
+      ].join();
+    });
+    expect((await client.sources(fool, seventh, _prefs)).totalSources, 0);
+    expect(
+      views,
+      unorderedEquals([for (var i = 1; i <= 4; i++) 'https://nyaa.si/view/$i']),
+    );
+  });
+
+  test('films : variantes Blu-Ray, version, alias et repli francophone après saturation', () async {
+    const film = Anime(
+      id: 'film',
+      canonicalTitle: 'Suzume',
+      titleRomaji: 'Suzume no Tojimari',
+      kind: 'movie',
+      status: 'finished',
+      seasonYear: 2022,
+      episodes: [],
+    );
+    final client = _client(
+      (uri) => uri.queryParameters['q']!.contains('vostfr|subfrench')
+          ? _item(
+                  '[Trix] Suzume no Tojimari (2022) v2 [Dual Audio] (BD 2160p HDR AV1) [Multi Subs] (VF/VOSTFR)',
+                  'a',
+                ) +
+                _item(
+                  '[@Maitre_Anonyme] Suzume (2022) [Blu-Ray JPN 2160p-HEVC VOSTFR / English Sub]',
+                  'b',
+                ) +
+                _item('[Fans] Suzume 2 (2022) VOSTFR', 'c') +
+                _item('[Fans] Suzume (2021) VOSTFR', 'd')
+          : _item('Suzume S01E01 VOSTFR', 'e') +
+                _item(
+                  'Suzume (2022) 1080p WEB x264 AAC -Tsundere-Raws (CR) (Multi-Subs, VOSTFR, Suzume no Tojimari)',
+                  'f',
+                ),
+    );
+    final result = await client.sources(film, seventh, _prefs);
+    expect(
+      result.candidates.map((s) => s.infoHash[0]),
+      unorderedEquals(['a', 'b', 'f']),
+    );
+  });
+
+  test('saison sur deux années : conserver sa date de début et distinguer les homonymes', () async {
+    final show = Anime(
+      id: 'series',
+      canonicalTitle: 'Echo',
+      kind: 'tv',
+      status: 'finished',
+      seasonYear: 2010,
+      numberOfSeasons: 2,
+      episodes: [
+        Episode(
+          id: 's2:e1',
+          seasonNumber: 2,
+          episodeNumber: 1,
+          airDate: DateTime.utc(2022, 12),
+        ),
+      ],
+    );
+    final client = _client(
+      (_) =>
+          _item('Echo S02 (2022) VOSTFR', 'a') +
+          _item('Echo S02 (2010) VOSTFR', 'b') +
+          _item('Echo S02 (2023) VOSTFR', 'c') +
+          _item('Echo S02 VOSTFR', 'd', published: DateTime.utc(2015)) +
+          _item('Echo S02 (2022) VOSTFR', 'e', published: DateTime.utc(2025)),
+    );
+    final result = await client.sources(
+      show,
+      Episode(
+        id: 's2:e7',
+        seasonNumber: 2,
+        episodeNumber: 7,
+        airDate: DateTime.utc(2023, 2),
+      ),
+      _prefs,
+    );
+    expect(
+      result.candidates.map((s) => s.infoHash[0]),
+      unorderedEquals(['a', 'e']),
+    );
+    expect(
+      await client.available([
+        _card('old', 'Echo Season 2', year: 2014),
+        _card('new', 'Echo Season 2', year: 2022),
+      ], _unknown),
+      {'old', 'new'},
+    );
+  });
+
+  test(
+    'une VOSTFR confirmée reste disponible en économie de données',
+    () async {
+      final client = _client(
+        (uri) => uri.path.startsWith('/view/')
+            ? details(
+                'a',
+                '- **Audio:** Japanese @ 640kbps, English @ 640kbps\n- **Subtitles:** English, English [Forced], French, German',
+              )
+            : _item(
+                '[ToonsHub] Fool Night S01 1080p NF WEB-DL DUAL DDP5.1 H.264 (Dual-Audio, Multi-Subs) [BATCH]',
+                'a',
+                guid: 'https://nyaa.si/view/2190538',
+              ),
+      );
+      expect(await client.available([foolCard], _unknown), {'fool'});
+      final result = await client.sources(
+        fool,
+        seventh,
+        const Preferences(dataSaver: true),
+      );
+      expect(result.defaultSource?.languageKind, 'vostfr');
+    },
+  );
 
   test('une saison isolée confirme la série seulement après vérification de l’épisode', () async {
     final client = _client(

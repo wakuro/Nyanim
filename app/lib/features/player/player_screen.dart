@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../core/di/providers.dart';
+import '../../core/platform/viewport.dart';
 import '../../core/platform/window_mode.dart';
 import '../../core/result.dart';
 import '../../core/theme/app_theme.dart';
@@ -29,10 +31,50 @@ import 'widgets/premiere_card.dart';
 import 'widgets/source_panel.dart';
 import 'widgets/torrent_file_dialog.dart';
 
+bool get _mobile =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS);
+
+class _MobileWindowMode implements WindowMode {
+  bool _fullScreen = false;
+
+  @override
+  Future<bool> isFullScreen() async => _fullScreen;
+
+  @override
+  Future<void> setFullScreen(bool value) async {
+    _fullScreen = value;
+    // L'application laisse le système choisir l'orientation hors lecture.
+    // Envoyer les deux ordres ensemble, même si la route se ferme aussitôt.
+    try {
+      await Future.wait([
+        SystemChrome.setPreferredOrientations(
+          value
+              ? [
+                  DeviceOrientation.landscapeLeft,
+                  DeviceOrientation.landscapeRight,
+                ]
+              : [],
+        ),
+        SystemChrome.setEnabledSystemUIMode(
+          value ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+        ),
+      ]);
+    } on PlatformException {
+      // En multifenêtre, le système peut refuser le changement.
+    } on MissingPluginException {
+      // Hôte sans contrôle du mode immersif.
+    }
+  }
+}
+
 // La fenêtre appartient au lecteur, pas à l'épisode. Riverpod garde cette
 // référence lors du remplacement de l'écran dans la même frame.
 final _windowProvider = Provider.autoDispose<PlayerFullScreen>((ref) {
-  final window = PlayerFullScreen(const MethodChannelWindowMode());
+  final window = PlayerFullScreen(
+    _mobile ? _MobileWindowMode() : const MethodChannelWindowMode(),
+  );
   unawaited(window.remember());
   ref.onDispose(() => unawaited(window.restore()));
   return window;
@@ -79,6 +121,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Timer? _idleTimer;
   bool _opened = false;
   bool _controlsVisible = true;
+  int _jumpSeconds = 0;
+  bool _doubleTapRight = false;
+  Timer? _jumpTimer;
   bool _sourcesOpen = false;
   bool _menuOpen = false;
   bool _buffering = false;
@@ -182,6 +227,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     unawaited(_checkpointSub?.cancel());
     _progressTimer?.cancel();
     _idleTimer?.cancel();
+    _jumpTimer?.cancel();
     _stallTimer?.cancel();
     unawaited(_bufferingSub?.cancel());
     _localTorrent?.dispose();
@@ -198,6 +244,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Future<void> _toggleFullScreen() async {
+    if (!_active) return;
+    _restartIdleTimer();
     await _fullScreen.toggle();
     if (mounted) setState(() {});
   }
@@ -418,7 +466,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             : await _waitForPlayback(stream.url, startAt, candidate, language);
         if (local != null) {
           debugPrint(
-            'WebTorrent : préparation ${preparationMs}ms, '
+            'Lecture : préparation ${preparationMs}ms, '
             '${error == null ? 'première image' : 'échec'} à ${playback.elapsedMilliseconds}ms',
           );
         }
@@ -453,6 +501,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _startedAt ??= DateTime.now().toUtc();
     _playingSub = session.player.stream.playing.listen((_) {
       _updateClock();
+      if (_active && _mobile) _restartIdleTimer();
       if (_active && _completed && !_dismissed) setState(() {});
     });
     _completionSub = session.player.stream.completed.listen((finished) {
@@ -733,6 +782,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         backgroundColor: p.surfaceHigh,
         shape: const RoundedRectangleBorder(borderRadius: Radii.rLg),
         title: Text(
@@ -759,6 +809,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
           ClayButton(
             label: 'Changer de version',
+            wrapLabel: true,
             icon: Icons.download_rounded,
             variant: ClayVariant.primary,
             onPressed: () => Navigator.pop(context, true),
@@ -801,9 +852,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _idleTimer?.cancel();
     if (!_controlsVisible) setState(() => _controlsVisible = true);
     _idleTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted ||
+      if (!_active ||
           _sourcesOpen ||
           _menuOpen ||
+          (_mobile &&
+              _currentSource != null &&
+              !_session.player.state.playing) ||
           MediaQuery.accessibleNavigationOf(context)) {
         return;
       }
@@ -816,6 +870,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _idleTimer?.cancel();
     setState(() => _controlsVisible = !_controlsVisible);
     if (_controlsVisible) _restartIdleTimer();
+  }
+
+  void _jump(int seconds) {
+    if (!_active || _currentSource == null || _preparing) return;
+    final player = _session.player;
+    final state = player.state;
+    final target = state.position + Duration(seconds: seconds);
+    unawaited(
+      _checkpoint.seek(
+        player,
+        state.duration > Duration.zero && target > state.duration
+            ? state.duration
+            : target,
+      ),
+    );
+    setState(() => _jumpSeconds = seconds);
+    _jumpTimer?.cancel();
+    _jumpTimer = Timer(const Duration(milliseconds: 650), () {
+      if (_active) setState(() => _jumpSeconds = 0);
+    });
+  }
+
+  void _closeSources() {
+    setState(() => _sourcesOpen = false);
+    _restartIdleTimer();
   }
 
   void _leave() {
@@ -859,7 +938,77 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _changeEpisode(Episode target) {
     if (!_active) return;
     _endPlayback();
-    context.go('/player/${target.id}?animeId=${widget.animeId}');
+    // Remplacer seulement la page du lecteur pour conserver la fiche (ou
+    // l'écran d'origine) sous le geste de retour, même après plusieurs sauts.
+    context.replace('/player/${target.id}?animeId=${widget.animeId}');
+  }
+
+  Future<void> _showEpisodes(List<Episode> episodes, int current) async {
+    setState(() => _menuOpen = true);
+    final episode = await showModalBottomSheet<Episode>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: context.palette.surfaceHigh,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: .85,
+        child: SafeArea(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  const SizedBox(width: Space.md),
+                  Expanded(
+                    child: Text(
+                      'Épisodes',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Fermer',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: episodes.length,
+                  itemBuilder: (context, i) {
+                    final episode = episodes[i];
+                    final title = episode.titleFr ?? episode.title;
+                    return ListTile(
+                      selected: i == current,
+                      title: Text(
+                        'S${episode.seasonNumber} · Épisode ${episode.episodeNumber}',
+                      ),
+                      subtitle: title == null
+                          ? null
+                          : Text(
+                              title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                      trailing: i == current
+                          ? const Icon(Icons.equalizer_rounded)
+                          : null,
+                      onTap: () => Navigator.pop(context, episode),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!_active) return;
+    setState(() => _menuOpen = false);
+    if (episode != null && episode.id != widget.episodeId) {
+      _changeEpisode(episode);
+    } else {
+      _restartIdleTimer();
+    }
   }
 
   /// Les touches du lecteur.
@@ -951,11 +1100,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_completed,
+    canPop: !_completed && !(_sourcesOpen && _opened) && context.canPop(),
     onPopInvokedWithResult: (didPop, _) {
       if (didPop) {
         _endPlayback();
-      } else if (_completed) {
+      } else if (_sourcesOpen && _opened) {
+        _closeSources();
+      } else {
         _leave();
       }
     },
@@ -965,6 +1116,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Widget _buildPlayer(BuildContext context) {
     final p = context.palette;
     final window = ref.watch(_windowProvider);
+    final phone = _mobile && isPhoneSize(MediaQuery.sizeOf(context));
     final sourcesAsync = ref.watch(episodeSourcesProvider(widget.episodeId));
     final progressAsync = ref.watch(episodeProgressProvider(widget.episodeId));
     final session = ref.watch(playerSessionProvider(widget.episodeId));
@@ -1124,27 +1276,48 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               return Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (controller != null)
-                    GestureDetector(
-                      // Un clic sur l'image **montre ou masque** l'habillage.
-                      // Il mettait la lecture en pause : sur un écran où l'on
-                      // clique pour révéler la barre de progression, c'est le
-                      // geste le plus fréquent qui interrompait le film.
-                      onTap: _toggleControls,
-                      // Double-clic : plein écran, dans un sens comme dans
-                      // l'autre. C'est la convention de tous les lecteurs.
-                      onDoubleTap: () => unawaited(_toggleFullScreen()),
-                      child: Video(
-                        controller: controller,
-                        controls: NoVideoControls,
-                        fill: p.voidBg,
-                        // Les sous-titres sont dessinés par libass à
-                        // l'intérieur de l'image (voir [PlayerSession]).
-                        // Laisser en plus la vue Flutter active afficherait
-                        // la même réplique deux fois, l'une par-dessus
-                        // l'autre.
-                        subtitleViewConfiguration:
-                            const SubtitleViewConfiguration(visible: false),
+                  if (controller != null || _currentSource != null)
+                    Semantics(
+                      button: phone,
+                      label: !phone
+                          ? null
+                          : _controlsVisible
+                          ? 'Masquer les commandes'
+                          : 'Afficher les commandes',
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        // Un clic sur l'image **montre ou masque** l'habillage.
+                        // Il mettait la lecture en pause : sur un écran où l'on
+                        // clique pour révéler la barre de progression, c'est le
+                        // geste le plus fréquent qui interrompait le film.
+                        onTap: _toggleControls,
+                        // Le double-clic bureau reste associé au plein écran.
+                        onDoubleTapDown: phone
+                            ? (d) {
+                                _doubleTapRight =
+                                    d.localPosition.dx >=
+                                    MediaQuery.sizeOf(context).width / 2;
+                              }
+                            : null,
+                        onDoubleTap: phone
+                            ? () => _jump(_doubleTapRight ? 10 : -10)
+                            : () => unawaited(_toggleFullScreen()),
+                        child: controller == null
+                            ? null
+                            : Video(
+                                controller: controller,
+                                controls: NoVideoControls,
+                                fill: p.voidBg,
+                                // Les sous-titres sont dessinés par libass à
+                                // l'intérieur de l'image (voir [PlayerSession]).
+                                // Laisser en plus la vue Flutter active afficherait
+                                // la même réplique deux fois, l'une par-dessus
+                                // l'autre.
+                                subtitleViewConfiguration:
+                                    const SubtitleViewConfiguration(
+                                      visible: false,
+                                    ),
+                              ),
                       ),
                     ),
                   if (_buffering &&
@@ -1161,6 +1334,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   if (_currentSource != null && !_preparing)
                     PlayerControls(
+                      mobile: phone,
+                      skipLabel: _skipNow?.label,
+                      onSkip: _skipCurrentSegment,
+                      language: _currentAudioLang == null
+                          ? null
+                          : versionLabel(_currentAudioLang!),
+                      onJump: _jump,
+                      onEpisodes: episodes.length < 2
+                          ? null
+                          : () => _showEpisodes(episodes, index),
+                      onInteraction: _restartIdleTimer,
                       player: session.player,
                       onSeek: (target) =>
                           _checkpoint.seek(session.player, target),
@@ -1194,11 +1378,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       fullScreen: window.isFullScreen,
                       onToggleFullScreen: _toggleFullScreen,
                     ),
+                  if (phone && _jumpSeconds != 0)
+                    IgnorePointer(
+                      child: Align(
+                        alignment: Alignment(
+                          _jumpSeconds > 0 ? .65 : -.65,
+                          -.36,
+                        ),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Chip(
+                            label: Text(_jumpSeconds > 0 ? '+10 s' : '−10 s'),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (_currentSource != null &&
                       !_sourcesOpen &&
                       !_menuOpen &&
                       !_preparing &&
-                      (_skipNow != null || _canSuggest && premiere != null))
+                      (_skipNow != null && !(phone && _controlsVisible) ||
+                          _canSuggest && premiere != null))
                     Positioned.fill(
                       child: SafeArea(
                         child: Padding(
@@ -1206,7 +1406,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             12,
                             _controlsVisible ? 58 : 12,
                             12,
-                            _controlsVisible ? 110 : 16,
+                            _controlsVisible
+                                ? (phone &&
+                                          MediaQuery.orientationOf(context) ==
+                                              Orientation.portrait
+                                      ? 146
+                                      : 110)
+                                : 16,
                           ),
                           child: Align(
                             alignment: Alignment.bottomRight,
@@ -1216,8 +1422,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (_skipNow != null)
+                                  if (_skipNow != null &&
+                                      !(phone && _controlsVisible))
                                     _SkipButton(
+                                      mobile: phone,
                                       label: _skipNow!.label,
                                       onPressed: _skipCurrentSegment,
                                     ),
@@ -1255,6 +1463,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           : null,
                       onBack: _leave,
                     ),
+                  if (!_preparing && _sourcesOpen && phone)
+                    ModalBarrier(
+                      color: Colors.black54,
+                      onDismiss: _closeSources,
+                      semanticsLabel: 'Fermer les sources',
+                    ),
                   if (!_preparing &&
                       (_currentSource != null || _playbackError != null))
                     AnimatedPositioned(
@@ -1273,10 +1487,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           currentSourceId: _currentSource?.id,
                           currentAudioLang: _currentAudioLang,
                           verified: _verified,
-                          onClose: () {
-                            setState(() => _sourcesOpen = false);
-                            _restartIdleTimer();
-                          },
+                          onClose: _closeSources,
                           onSelectSource: _switchToSource,
                           onInlineAudioSwitch: _currentSource != null
                               ? _switchInlineAudio
@@ -1302,9 +1513,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   // En dernier dans la pile, donc au-dessus de tout : placée
                   // plus haut, elle se serait cachée derrière la vidéo qu'elle
                   // est précisément là pour expliquer.
-                  if (_stalled)
+                  if (_stalled && !_sourcesOpen)
                     Positioned(
-                      top: Space.xxl,
+                      top: Space.xxl + MediaQuery.paddingOf(context).top,
                       left: Space.xl,
                       right: Space.xl,
                       child: Center(
@@ -1409,6 +1620,7 @@ class _PlayerMessage extends StatelessWidget {
                     const SizedBox(height: Space.lg),
                     ClayButton(
                       label: retryLabel,
+                      wrapLabel: true,
                       variant: ClayVariant.primary,
                       icon: Icons.refresh_rounded,
                       onPressed: onRetry,
@@ -1418,6 +1630,7 @@ class _PlayerMessage extends StatelessWidget {
                     const SizedBox(height: Space.sm),
                     ClayButton(
                       label: 'Lire depuis le début',
+                      wrapLabel: true,
                       onPressed: onRestart,
                     ),
                   ],
@@ -1425,6 +1638,7 @@ class _PlayerMessage extends StatelessWidget {
                     const SizedBox(height: Space.lg),
                     ClayButton(
                       label: 'Choisir une autre source',
+                      wrapLabel: true,
                       onPressed: onChooseSource,
                     ),
                   ],
@@ -1457,15 +1671,31 @@ class _PlayerMessage extends StatelessWidget {
 /// décalées de quelques secondes, et un lecteur qui saute tout seul au mauvais
 /// moment coûte plus de confiance qu'il n'en fait gagner.
 class _SkipButton extends StatelessWidget {
-  const _SkipButton({required this.label, required this.onPressed});
+  const _SkipButton({
+    required this.label,
+    required this.onPressed,
+    required this.mobile,
+  });
 
   final String label;
+  final bool mobile;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
 
+    if (mobile) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: ClayButton(
+          label: label,
+          icon: Icons.fast_forward_rounded,
+          onPressed: onPressed,
+          wrapLabel: true,
+        ),
+      );
+    }
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: Motion.base,

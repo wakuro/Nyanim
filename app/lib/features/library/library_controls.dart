@@ -38,7 +38,7 @@ class _LibraryControls extends ConsumerWidget {
     final status = ref.watch(libraryFilterProvider);
     final sort = ref.watch(librarySortProvider);
     final scaler = MediaQuery.textScalerOf(context);
-    void add() => context.go('/browse');
+    void add() => AppShell.navigate(context, '/browse');
 
     return LayoutBuilder(
       builder: (context, constraints) {

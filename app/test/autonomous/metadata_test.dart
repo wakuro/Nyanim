@@ -87,6 +87,185 @@ Future<Uint8List> _png(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  group('Fool Night', () {
+    const id = 'anilist:213457';
+    const path = '/tv/326247';
+    const summary =
+        'Dans un futur sans soleil, les humains deviennent des plantes.';
+    const link =
+        '{"anilist_id":213457,"type":"ONA","mal_id":64459,"themoviedb_id":{"tv":326247},"imdb_id":["tt43613803"],"season":{"tmdb":1,"tvdb":1}}';
+    MetadataClient fool({String index = link}) => _client((r) {
+      if (r.uri.host == 'api.ani.zip') {
+        return {
+          'mappings': {'anilist_id': 213457, 'mal_id': 64459, 'type': 'ONA'},
+          'episodes': <String, dynamic>{},
+        };
+      }
+      if (r.uri.host == 'raw.githubusercontent.com') return '[$index]';
+      final route = r.uri.path;
+      expect(route, isNot(contains('/season/2')));
+      return '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org$route">
+        <script type="application/ld+json">{"@type":"TVSeries","genre":["Animation"],"sameAs":["https://www.imdb.com/title/tt43613803"]}</script>
+        <meta property="og:title" content="Fool Night">
+        <meta property="og:description" content="$summary">
+        ${route == '$path/season/1' ? '''
+          <div class="card" data-url="$route/episode/1?language=fr-FR"><h3><a>Lycoris rouge</a></h3><div class="overview"><p>Voilà cent ans que le monde est privé de soleil.</p></div>
+          <img class="backdrop w-full" src="https://media.themoviedb.org/t/p/w227_and_h127_face/one.jpg"></div>
+          <div class="card" data-url="$route/episode/12"><h3><a>Passiflore</a></h3></div>
+          <div class="card" data-url="$path/season/2/episode/1"><h3><a>Autre saison</a></h3></div>''' : ''}''';
+    });
+
+    test(
+      'ONA sans épisodes ani.zip, saison attestée par index et IMDb',
+      () async {
+        final client = fool();
+        final art = await client.artwork(id, movie: false);
+        expect(art?.title, 'Fool Night');
+        expect(art?.synopsis, summary);
+        expect(await client.clips(id), isEmpty);
+        final clips = await client.clips(id, displayFallback: true);
+        expect(clips.keys, [1, 12]);
+        expect(clips[1]?.reference, (
+          tmdb: 326247,
+          type: 'tv',
+          season: 1,
+          episode: 1,
+        ));
+        expect(clips[1]?.image, '$_cdn/one.jpg');
+        expect(clips[12]?.title, 'Passiflore');
+        expect(
+          (await client.season(326247, 1))[1]?.synopsis,
+          contains('soleil'),
+        );
+      },
+    );
+
+    test(
+      'ne déduit pas la saison et écarte les identités incompatibles',
+      () async {
+        for (final bad in [
+          link.replaceFirst('213457', '126559'),
+          link.replaceFirst('64459', '135264'),
+          link.replaceFirst('ONA', 'MANGA'),
+          link.replaceFirst('tt43613803', 'tt1234567'),
+          link.replaceFirst('"tmdb":1', '"tmdb":0'),
+        ]) {
+          expect(
+            await fool(index: bad).clips(id, displayFallback: true),
+            isEmpty,
+          );
+        }
+      },
+    );
+
+    test(
+      'un décalage explicite exclut les épisodes de la partie précédente',
+      () async {
+        final index = link.replaceFirst(
+          '"season"',
+          '"episode_offset":{"tmdb":11},"season"',
+        );
+        final clips = await fool(index: index).clips(id, displayFallback: true);
+        expect(clips.keys, [1]);
+        expect(clips[1]?.reference?.episode, 12);
+        expect(clips[1]?.title, 'Passiflore');
+      },
+    );
+
+    test('une fiche manga ne devient pas une série homonyme', () async {
+      final client = _client(
+        (_) => {
+          'data': {
+            'Page': {
+              'media': [
+                for (final type in ['MANGA', 'ANIME'])
+                  {
+                    'id': type == 'MANGA' ? 126559 : 213457,
+                    'type': type,
+                    'title': {'romaji': 'Fool Night'},
+                  },
+              ],
+            },
+          },
+        },
+      );
+      expect((await client.search('Fool Night')).single.id, id);
+    });
+  });
+
+  test('images mobiles : CDN HTTPS et capture même sans traduction', () async {
+    final client = _client(
+      (r) => r.uri.path == '/tv/77'
+          ? _tvPage
+          : '''
+      <html lang="en"><link rel="canonical" href="https://www.themoviedb.org/tv/77/season/2">
+      <div class="card" data-url="/tv/77/season/2/episode/1"><h3><a>The beginning</a></h3><img class="backdrop" data-src="http://image.tmdb.org/t/p/w300/first.jpg"></div>
+      <div class="card" data-url="/tv/77/season/2/episode/2"><img class="backdrop" srcset="https://media.themoviedb.org/t/p/w454_and_h254_face/second.jpg 2x"></div>
+      <div class="card" data-url="/tv/77/season/2/episode/3"><img class="backdrop" src="https://image.tmdb.org.invalid/t/p/w300/fake.jpg"></div>
+      <div class="card" data-url="/tv/77/season/1/episode/2"><img class="backdrop" src="https://media.themoviedb.org/t/p/w300/wrong.jpg"></div>''',
+    );
+    final season = await client.season(77, 2);
+    expect(season[1]?.image, '$_cdn/first.jpg');
+    expect(season[1]?.title, isNull);
+    expect(season[2]?.image, '$_cdn/second.jpg');
+    expect(season[3]?.image, isNull);
+  });
+
+  test('la fiche garde le titre et le synopsis français quand la galerie est en anglais', () async {
+    final client = _client((r) {
+      if (r.uri.host == 'api.ani.zip') {
+        return {
+          'mappings': {
+            'type': 'TV',
+            'anilist_id': 1,
+            'themoviedb_id': 77,
+            'imdb_id': 'tt1234567',
+          },
+          'titles': {'fr': 'Le voyage', 'en': 'The Journey'},
+        };
+      }
+      if (r.uri.host == 'raw.githubusercontent.com') return '[]';
+      if (r.uri.path == '/tv/77') {
+        return '''<html lang="fr">$_tvPage
+          <meta property="og:title" content="Le voyage">
+          <meta property="og:description" content="Une famille part à la découverte du monde.">''';
+      }
+      return '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org${r.uri.path}">
+        <meta property="og:title" content="The Journey">
+        <meta property="og:description" content="The family goes on a journey.">''';
+    });
+    final art = await client.artwork('anilist:1', movie: false);
+    expect(art?.title, 'Le voyage');
+    expect(art?.synopsis, 'Une famille part à la découverte du monde.');
+  });
+
+  test(
+    'AniList conserve une vignette HTTPS sans écraser par un doublon vide',
+    () async {
+      const image = 'img1.ak.crunchyroll.com/i/spire1-tmb/first.jpg';
+      final client = _client(
+        (_) => {
+          'data': {
+            'Media': {
+              ..._series,
+              'streamingEpisodes': [
+                {'title': 'Episode 1 - First', 'thumbnail': 'http://$image'},
+                {'title': 'Episode 1 - First'},
+                {
+                  'title': 'Episode 2 - Second',
+                  'thumbnail': 'http://unknown.invalid/image.jpg',
+                },
+              ],
+            },
+          },
+        },
+      );
+      final episodes = (await client.detail('anilist:1')).episodes;
+      expect(episodes.first.thumbnailUrl, 'https://$image');
+      expect(episodes[1].thumbnailUrl, isNull);
+    },
+  );
+
   test(
     'bornes des saisons avec épisode absent et propriétaire TVDB vérifié',
     () async {

@@ -16,6 +16,7 @@ import '../../shared/widgets/media/smart_image.dart';
 import '../home/home_controller.dart';
 import '../settings/playback_cache.dart';
 import '../taste/taste_controller.dart';
+import 'first_run_library.dart';
 
 part 'first_run_choices.dart';
 
@@ -40,7 +41,7 @@ class _FirstRunState extends ConsumerState<FirstRunScreen> {
   ];
   static const descriptions = [
     'Choisis ta langue de lecture préférée. Si elle manque, Nyanim essaiera l’autre version.',
-    'Choisis au moins 3 œuvres déjà vues et aimées pour personnaliser tes recommandations.',
+    'Choisis 3 à 5 œuvres déjà vues et aimées. Elles rejoindront les « Terminés » de ta bibliothèque et guideront tes recommandations.',
     'Avec un compte, ta bibliothèque et tes reprises te suivent d’un appareil à l’autre.',
   ];
   static const welcome = [
@@ -66,12 +67,19 @@ class _FirstRunState extends ConsumerState<FirstRunScreen> {
         await FirstRunStore.submit(
           ref.read(apiClientProvider).dio,
           language,
-          chosen.keys,
+          selection.map((card) => card.id),
         );
         if (!mounted) return;
       }
       await FirstRunStore.save(profile, language, selection);
       if (!mounted) return;
+      // La navigation vers le compte peut continuer pendant l'ouverture du
+      // fichier invité. Le profil reprendra l'import en cas d'interruption.
+      if (route == null) {
+        ref.invalidate(firstRunLibraryProvider);
+        await ref.read(firstRunLibraryProvider.future);
+        if (!mounted) return;
+      }
       if (session != null) {
         await ref.read(tokenStorageProvider).finishOnboarding(session);
         if (!mounted) return;

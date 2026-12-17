@@ -45,8 +45,26 @@ void main() {
     'suggestion retirée',
     'fin sans chapitre',
     'retour système',
+    'retour pendant la lecture',
+    'retour après changement',
   ]) {
-    testWidgets('générique et recommandation : $action', (t) async {
+    final mobile =
+        action == 'retour après changement' ||
+        action == 'retour pendant la lecture';
+    Future<void> scenario(WidgetTester t) async {
+      final chrome = <MethodCall>[];
+      if (mobile) {
+        t.view.physicalSize = const Size(320, 568);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            chrome.add(call);
+            return null;
+          },
+        );
+      }
       const source = EpisodeSource(
         id: 'version',
         infoHash: 'abc',
@@ -127,6 +145,10 @@ void main() {
       when(() => streams.buffer).thenAnswer((_) => const Stream.empty());
       when(() => streams.volume).thenAnswer((_) => const Stream.empty());
       when(player.stop).thenAnswer((_) async {});
+      when(() => player.seek(const Duration(seconds: 50)))
+          .thenAnswer((_) async {});
+      when(() => player.seek(const Duration(seconds: 30)))
+          .thenAnswer((_) async {});
       when(() => player.screenshot()).thenAnswer((_) async => Uint8List(1));
       when(() => session.player).thenReturn(player);
       when(() => session.clientSessionId).thenReturn('session');
@@ -164,7 +186,13 @@ void main() {
           ),
           GoRoute(
             path: '/player/:id',
-            builder: (_, s) => Text('Lecture de ${s.pathParameters['id']}'),
+            builder: (_, s) => mobile
+                ? const PlayerScreen(
+                    key: ValueKey('suite'),
+                    episodeId: 'suite',
+                    animeId: 'anime',
+                  )
+                : Text('Lecture de ${s.pathParameters['id']}'),
           ),
         ],
       );
@@ -178,8 +206,31 @@ void main() {
             syncRepositoryProvider.overrideWithValue(sync),
             episodeProgressProvider('episode')
                 .overrideWith((_) => Stream.value(null)),
-            animeDetailProvider('anime')
-                .overrideWith((_) => Completer<Anime>().future),
+            animeDetailProvider('anime').overrideWith(
+              (_) => mobile
+                  ? const Anime(
+                      id: 'anime',
+                      canonicalTitle: 'Série',
+                      kind: 'tv',
+                      status: 'finished',
+                      episodes: [
+                        Episode(
+                          id: 'episode',
+                          seasonNumber: 1,
+                          episodeNumber: 1,
+                        ),
+                        Episode(id: 'suite', seasonNumber: 1, episodeNumber: 2),
+                      ],
+                    )
+                  : Completer<Anime>().future,
+            ),
+            if (mobile) ...[
+              episodeSourcesProvider('suite')
+                  .overrideWith((_) => Completer<EpisodeSources>().future),
+              episodeProgressProvider('suite')
+                  .overrideWith((_) => Stream.value(null)),
+              playerSessionProvider('suite').overrideWithValue(session),
+            ],
             playerSessionProvider('episode').overrideWithValue(session),
             episodeSourcesProvider('episode').overrideWith(
               (_) => const EpisodeSources(
@@ -222,6 +273,87 @@ void main() {
             .join(' / '),
       );
       expect(saved, isEmpty);
+      if (mobile) {
+        at(40);
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tap(find.byTooltip('Sources et langues'));
+        await t.pumpAndSettle();
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        expect(find.byType(PlayerScreen), findsOneWidget);
+        const point = Offset(287, 185);
+        await t.tapAt(point);
+        await t.pump(const Duration(milliseconds: 350));
+        await t.pumpAndSettle();
+        expect(find.byTooltip('Pause').hitTestable(), findsNothing);
+        await t.tapAt(point);
+        await t.pump(const Duration(milliseconds: 80));
+        await t.tapAt(point);
+        await t.pumpAndSettle();
+        verify(() => player.seek(const Duration(seconds: 50))).called(1);
+        const left = Offset(32, 185);
+        await t.tapAt(left);
+        await t.pump(const Duration(milliseconds: 80));
+        await t.tapAt(left);
+        await t.pumpAndSettle();
+        verify(() => player.seek(const Duration(seconds: 30))).called(1);
+        await t.tapAt(point);
+        await t.pump(const Duration(milliseconds: 350));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('Plein écran'));
+        await t.pump();
+        expect(
+          chrome.any((c) => c.arguments == 'SystemUiMode.immersiveSticky'),
+          isTrue,
+        );
+        final ios =
+            Theme.of(t.element(find.byType(PlayerScreen))).platform ==
+            TargetPlatform.iOS;
+        if (action == 'retour après changement') {
+          if (ios) {
+            await t.tap(find.byTooltip('Épisodes'));
+            await t.pumpAndSettle();
+            await t.tap(find.text('S1 · Épisode 2'));
+          } else {
+            await t.tap(find.byTooltip('Épisode suivant'));
+          }
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 500));
+          expect(
+            t.widget<PlayerScreen>(find.byType(PlayerScreen)).episodeId,
+            'suite',
+          );
+          expect(saved.single.progressSeconds, 40);
+        }
+        expect(
+          chrome.any((c) => c.arguments == 'SystemUiMode.edgeToEdge'),
+          isFalse,
+        );
+        if (ios) {
+          await t.dragFrom(const Offset(1, 200), const Offset(270, 0));
+        } else {
+          await t.binding.handlePopRoute();
+        }
+        await t.pump();
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+        expect(find.text('Fiche'), findsOneWidget);
+        expect(find.byType(PlayerScreen), findsNothing);
+        expect(saved.single.progressSeconds, 40);
+        expect(
+          chrome.any((c) => c.arguments == 'SystemUiMode.edgeToEdge'),
+          isTrue,
+        );
+        expect(
+          chrome
+              .lastWhere(
+                (c) => c.method == 'SystemChrome.setPreferredOrientations',
+              )
+              .arguments,
+          isEmpty,
+        );
+        return;
+      }
       if (action == 'suggestion retirée') available = false;
       at(85);
       await t.pump();
@@ -282,7 +414,18 @@ void main() {
       }
       expect(saved.every((p) => p.isCompleted), isTrue);
       await t.pumpWidget(const SizedBox());
-    });
+    }
+
+    testWidgets(
+      'générique et recommandation : $action',
+      scenario,
+      variant: mobile
+          ? const TargetPlatformVariant({
+              TargetPlatform.android,
+              TargetPlatform.iOS,
+            })
+          : const DefaultTestVariant(),
+    );
   }
   for (final (choose, remote) in [
     (false, false),

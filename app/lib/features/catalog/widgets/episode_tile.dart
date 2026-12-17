@@ -11,6 +11,37 @@ import '../../../shared/widgets/clay/clay_surface.dart';
 import '../../../shared/widgets/clay/clay_tappable.dart';
 import '../../../shared/widgets/media/smart_image.dart';
 
+class _EpisodeImage extends StatefulWidget {
+  const _EpisodeImage(this.episode, this.tone);
+  final Episode episode;
+  final Color tone;
+
+  @override
+  State<_EpisodeImage> createState() => _EpisodeImageState();
+}
+
+class _EpisodeImageState extends State<_EpisodeImage> {
+  String? failed;
+
+  @override
+  Widget build(BuildContext context) {
+    final still = widget.episode.stillImageUrl?.trim();
+    final thumbnail = widget.episode.thumbnailUrl?.trim();
+    final useStill = still != null && still.isNotEmpty && still != failed;
+    return SmartImage(
+      url: useStill ? still : thumbnail,
+      tone: widget.tone,
+      onError:
+          useStill &&
+              thumbnail != null &&
+              thumbnail.isNotEmpty &&
+              thumbnail != still
+          ? (_) => setState(() => failed = still)
+          : null,
+    );
+  }
+}
+
 /// Une tuile d'épisode.
 ///
 /// Carte plutôt que ligne : quatre par rangée, pour que la miniature — la
@@ -104,10 +135,7 @@ class EpisodeTile extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    SmartImage(
-                      url: e.stillImageUrl ?? e.thumbnailUrl,
-                      tone: tone,
-                    ),
+                    _EpisodeImage(e, tone),
                     if (watched || elapsed > 0 || hovered || pressed)
                       Center(
                         child: CircleAvatar(
@@ -197,10 +225,7 @@ class EpisodeTile extends StatelessWidget {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      SmartImage(
-                        url: e.stillImageUrl ?? e.thumbnailUrl,
-                        tone: tone,
-                      ),
+                      _EpisodeImage(e, tone),
                       if (watched)
                         DecoratedBox(
                           decoration: BoxDecoration(

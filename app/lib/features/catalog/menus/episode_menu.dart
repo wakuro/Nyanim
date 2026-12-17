@@ -75,21 +75,21 @@ List<ContextMenuEntry> buildEpisodeMenu(
     ContextMenuItem(
       label: entame ? 'Reprendre' : 'Lire',
       icon: Icons.play_arrow_rounded,
-      onTap: () => context.go('/player/${episode.id}?animeId=$animeId'),
+      onTap: () => context.push('/player/${episode.id}?animeId=$animeId'),
     ),
     ContextMenuItem(
       label: 'Lire depuis le début',
       icon: Icons.restart_alt_rounded,
       enabled: entame,
       onTap: () =>
-          context.go('/player/${episode.id}?animeId=$animeId&restart=1'),
+          context.push('/player/${episode.id}?animeId=$animeId&restart=1'),
     ),
     ContextMenuItem(
       label: 'Choisir la source…',
       icon: Icons.swap_horiz_rounded,
       trailing: episode.sourceCount > 0 ? '${episode.sourceCount}' : null,
       onTap: () =>
-          context.go('/player/${episode.id}?animeId=$animeId&sources=1'),
+          context.push('/player/${episode.id}?animeId=$animeId&sources=1'),
     ),
     const ContextMenuDivider(),
     ContextMenuItem(
@@ -230,12 +230,12 @@ List<ContextMenuEntry> buildContinueWatchingMenu(
     ContextMenuItem(
       label: 'Reprendre',
       icon: Icons.play_arrow_rounded,
-      onTap: () => context.go(lecteur),
+      onTap: () => context.push(lecteur),
     ),
     ContextMenuItem(
       label: 'Lire depuis le début',
       icon: Icons.restart_alt_rounded,
-      onTap: () => context.go('$lecteur&restart=1'),
+      onTap: () => context.push('$lecteur&restart=1'),
     ),
     ContextMenuItem(
       label: 'Marquer comme vu',

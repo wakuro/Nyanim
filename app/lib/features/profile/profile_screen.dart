@@ -158,7 +158,7 @@ class ProfileScreen extends ConsumerWidget {
                     wrapLabel: true,
                     icon: Icons.local_library_outlined,
                     expand: true,
-                    onPressed: () => context.go('/library'),
+                    onPressed: () => AppShell.navigate(context, '/library'),
                   ),
                   const SizedBox(height: Space.md),
                   ?catalogError,
@@ -1042,7 +1042,7 @@ class _Raccourcis extends StatelessWidget {
     container.read(librarySearchProvider.notifier).state = '';
     container.read(libraryKindProvider.notifier).state = kind;
     container.read(libraryFilterProvider.notifier).state = statut;
-    context.go('/library');
+    AppShell.navigate(context, '/library');
   }
 }
 
@@ -1268,7 +1268,7 @@ class _Activite extends StatelessWidget {
                   icon: Icons.play_arrow_rounded,
                   variant: ClayVariant.ghost,
                   dense: true,
-                  onPressed: () => context.go(
+                  onPressed: () => context.push(
                     '/player/${visibles.first.episodeId}'
                     '?animeId=${visibles.first.animeId}',
                   ),

@@ -6,13 +6,15 @@ String _key(String s) => _titles.normalize(s).replaceAll(' ', '');
 RegExp _pattern(String pattern) => RegExp(pattern, caseSensitive: false);
 
 final _hash = RegExp(r'^[a-f0-9]{40}$');
+final _view = RegExp(r'^https://nyaa\.si/view/([1-9]\d{0,9})$');
+final _multi = _pattern(r'\bmulti(?:[ -]?subs?(?:titles?)?)?\b');
 final _pack = _pattern(r'\b(?:batch|complete|pack|integrale|intégrale)\b');
 final _prefix = RegExp(r'^\[([^\]]+)\]\s*((?:\[[^\]]+\]\s*)*)');
 final _suffix = _pattern(r'-([a-z][\w-]{1,40})\s*(?=\(|\.(?:mkv|mp4)$|$)');
 final _discImage = _pattern(r'\b(?:bdmv|dvdiso|dvd9|bdiso)\b|\.iso\b');
 final _technical = _pattern(
-  r'\b(?:\d{3,4}p|\d{3,4}x\d{3,4}|4k|uhd|web[- ]?dl|webrip|bd(?:rip)?|bluray|'
-  r'vostfr|subfrench|truefrench|french|vf[fq]?|multi|vosta|batch|complete|'
+  r'\b(?:\d{3,4}p|\d{3,4}x\d{3,4}|4k|uhd|web[- ]?dl|webrip|bd(?:rip)?|blu[- ]?ray|'
+  r'vost[ -]?fr|sub[ -]?french|truefrench|french|vf[fq]?|multi(?:subs?)?|dual[ -]?audio|vosta|batch|complete|'
   r'hevc|av1|x26[45]|aac|flac|uncensored|repack)\b',
 );
 final _season = _pattern(
@@ -48,10 +50,11 @@ class _Release {
     required this.tags,
     required this.aliases,
     required this.publishedAt,
+    this.viewId,
   });
 
   final String raw, title, hash, tags;
-  final String? group;
+  final String? group, viewId;
   final bool fromUploader;
   final int? season, first, last, year;
   final int seeders, leechers, size;
@@ -59,6 +62,16 @@ class _Release {
   final DateTime? publishedAt;
   bool get batch => last != null || (season != null && first == null);
   bool get hasFrenchSubs => language == 'vostfr' || language == 'multi';
+  bool get needsTracks =>
+      viewId != null && language == 'unknown' && _multi.hasMatch(tags);
+
+  bool compatibleYear(int? expected) {
+    if (expected == null) return true;
+    if (year != null && year != expected) return false;
+    // Une réédition peut être bien plus récente que l'œuvre. Une publication
+    // antérieure à sa saison appartient en revanche à un autre titre.
+    return publishedAt == null || publishedAt!.year >= expected;
+  }
 
   static _Release? parse(XmlElement item, String? uploader) {
     String field(String key) =>
@@ -67,6 +80,7 @@ class _Release {
     if (!_hash.hasMatch(hash)) return null;
     return fromTitle(
       field('title'),
+      viewId: _view.firstMatch(field('guid'))?[1],
       uploader: uploader,
       publishedAt: _rssDate(field('pubDate')),
       hash: hash,
@@ -81,6 +95,7 @@ class _Release {
     required String? uploader,
     required DateTime? publishedAt,
     String hash = '',
+    String? viewId,
     int seeders = 0,
     int leechers = 0,
     int size = 0,
@@ -98,10 +113,15 @@ class _Release {
     // ni saison citée dans un synonyme ne désignent l'épisode.
     final head = body
         .substring(0, _technical.firstMatch(body)?.start ?? body.length)
+        .replaceFirst(_pattern(r'\s+v\d+\s*\[?\s*$'), '')
         .replaceFirst(_pattern(r'\s+-\s+film\s*\[?\s*$'), '');
     final marker = _season.firstMatch(head);
     final season = int.tryParse(marker?[1] ?? marker?[2] ?? '');
-    final tail = marker == null ? head : ' ${head.substring(marker.end)}';
+    var tail = marker == null ? head : ' ${head.substring(marker.end)}';
+    final seasonDate = marker == null ? null : _year.firstMatch(tail);
+    if (seasonDate != null) {
+      tail = tail.replaceRange(seasonDate.start, seasonDate.end, ' ');
+    }
     final number = _number
         .allMatches(tail)
         .where(
@@ -140,12 +160,13 @@ class _Release {
       }
     }
     final date = _year.allMatches(title).lastOrNull;
-    final year = date != null && date.end == title.length && date.start > 0
+    final titleYear = date != null && date.end == title.length && date.start > 0
         ? int.parse(date[1]!)
         : null;
-    if (year != null) {
+    if (titleYear != null) {
       title = title.substring(0, date!.start).replaceFirst(_edges, '');
     }
+    final year = seasonDate == null ? titleYear : int.parse(seasonDate[1]!);
     final alias = RegExp(r'\s+\(([^()]+)$').firstMatch(title);
     if (alias != null) title = title.substring(0, alias.start);
     title = title.trim();
@@ -171,6 +192,7 @@ class _Release {
     }
     return _Release(
       raw: raw,
+      viewId: viewId,
       title: title,
       hash: hash,
       group: group,
@@ -197,9 +219,7 @@ class _Release {
     int? expectedYear,
   ) {
     if (!aliases.any(titles.contains)) return false;
-    if (year != null && expectedYear != null && year != expectedYear) {
-      return false;
-    }
+    if (!compatibleYear(expectedYear)) return false;
     if (movie) {
       return season == null && first == null;
     }
@@ -221,7 +241,8 @@ class _Release {
   });
   late final language = _language(tags);
 
-  EpisodeSource source() {
+  EpisodeSource source({String? verified}) {
+    final language = verified ?? this.language;
     final audio = switch (language) {
       'multi' => const ['ja', 'fr'],
       'vf' => const ['fr'],
@@ -260,7 +281,7 @@ class _Release {
         if (last != null && season == null) 'absolute_batch',
         if (batch && season != null) 'season_start:${first ?? 1}',
         if (batch && first == null) 'unbounded_batch',
-        if (RegExp(r'\bmulti\b').hasMatch(tags)) 'multilingual',
+        if (_multi.hasMatch(tags)) 'multilingual',
       ],
       supportsInlineLanguageSwitch: audio.length > 1,
       swarmHealth: switch (seeders) {

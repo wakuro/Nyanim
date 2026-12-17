@@ -13,6 +13,88 @@ class _Player extends Mock implements Player {}
 class _Streams extends Mock implements PlayerStream {}
 
 void main() {
+  for (final size in [
+    const Size(320, 480),
+    const Size(480, 280),
+    const Size(844, 390),
+  ]) {
+    testWidgets('commandes tactiles à 200 % sur $size', (t) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final player = _Player();
+      final streams = _Streams();
+      when(() => player.stream).thenReturn(streams);
+      when(() => player.state).thenReturn(
+        const PlayerState(
+          position: Duration(hours: 1, minutes: 20),
+          duration: Duration(hours: 2),
+          buffer: Duration(hours: 1, minutes: 30),
+        ),
+      );
+      when(() => streams.position).thenAnswer((_) => const Stream.empty());
+      when(() => streams.duration).thenAnswer((_) => const Stream.empty());
+      when(() => streams.buffer).thenAnswer((_) => const Stream.empty());
+      when(() => streams.playing).thenAnswer((_) => const Stream.empty());
+      when(() => streams.volume).thenAnswer((_) => const Stream.empty());
+      Duration? target;
+      final portrait = size.height > size.width;
+      final insets = portrait
+          ? const EdgeInsets.only(top: 44, bottom: 34)
+          : const EdgeInsets.fromLTRB(44, 0, 44, 24);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: portrait ? AppTheme.light() : AppTheme.dark(),
+          home: Scaffold(
+            body: MediaQuery(
+              data: MediaQueryData(
+                size: size,
+                padding: insets,
+                textScaler: const TextScaler.linear(2),
+                disableAnimations: true,
+              ),
+              child: PlayerControls(
+                player: player,
+                title: 'Série avec un titre très long',
+                subtitle: 'S01 É14 · La dernière aventure',
+                mobile: true,
+                visible: true,
+                language: 'VOSTFR',
+                onEpisodes: () {},
+                onNext: () {},
+                onPrevious: () {},
+                onToggleSources: () {},
+                onBack: () {},
+                onSeek: (value) => target = value,
+                onToggleFullScreen: () {},
+                onJump: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(t.takeException(), isNull);
+      for (final label in [
+        'Épisodes',
+        'Lire',
+        'Sources et langues',
+        'Plein écran',
+        'Retour',
+        'Épisode suivant',
+        'Reculer de 10 s',
+      ]) {
+        final action = find.byTooltip(label).hitTestable();
+        expect(action, findsOneWidget, reason: label);
+        final bounds = t.getRect(action);
+        expect(bounds.height, greaterThanOrEqualTo(48), reason: label);
+        expect(bounds.left, greaterThanOrEqualTo(insets.left));
+        expect(bounds.bottom, lessThanOrEqualTo(size.height - insets.bottom));
+      }
+      expect(find.bySemanticsLabel('Position de lecture'), findsOneWidget);
+      await t.tap(find.byType(Slider));
+      expect(target, const Duration(hours: 1));
+    });
+  }
   testWidgets('attente sans mouvement : chat fixe et annulation à 200 %', (
     t,
   ) async {

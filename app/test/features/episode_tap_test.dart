@@ -12,6 +12,7 @@ import 'package:anima/core/theme/app_theme.dart';
 import 'package:anima/domain/entities/episode.dart';
 import 'package:anima/features/catalog/menus/episode_menu.dart';
 import 'package:anima/features/catalog/widgets/episode_tile.dart';
+import 'package:anima/shared/widgets/media/smart_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -56,6 +57,43 @@ Future<int> _poser(WidgetTester tester, {required VoidCallback onPlay}) async {
 }
 
 void main() {
+  testWidgets('la vignette prend le relais si le visuel HD échoue', (
+    tester,
+  ) async {
+    for (final rail in [true, false]) {
+      const hd = 'demo://hd';
+      const thumbnail = 'demo://miniature';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 260,
+              child: EpisodeTile(
+                key: ValueKey(rail),
+                inRail: rail,
+                tone: Colors.black,
+                onPlay: () {},
+                episode: const Episode(
+                  id: 'ep',
+                  seasonNumber: 1,
+                  episodeNumber: 1,
+                  stillImageUrl: hd,
+                  thumbnailUrl: thumbnail,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      SmartImage image() => tester.widget(find.byType(SmartImage));
+      expect(image().url, hd);
+      image().onError?.call(hd);
+      await tester.pump();
+      expect(image().url, thumbnail);
+    }
+  });
+
   testWidgets('un clic ordinaire lance l\'épisode', (tester) async {
     var lances = 0;
     await _poser(tester, onPlay: () => lances++);

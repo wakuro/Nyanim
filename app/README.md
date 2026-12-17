@@ -93,8 +93,8 @@ instance synchronisée sans adresse apparaît **À configurer**.
 Nyaa.si est intégré et actif dès la première ouverture, sans formulaire.
 Sa désactivation et sa suppression sont respectées ; la réinstallation
 se fait depuis **Sources et extensions**. Le moteur torrent embarqué
-fonctionne sur macOS et Windows. Sur Android et iOS, la lecture nécessite
-une API personnelle compatible.
+fonctionne sur macOS, Windows, Android ARM64 et iPhone. Les API personnelles
+restent disponibles dans les réglages.
 
 La recherche affiche les premières fiches disponibles pendant que les autres
 sources répondent. Si le catalogue ne reconnaît pas le titre, le plugin actif
@@ -327,7 +327,7 @@ Trois règles à ne pas enfreindre côté client :
 | Réseau | dio | Intercepteurs (rafraîchissement de jeton, `request_id`) |
 | DTO | Freezed et json_serializable | Frontière V2 vérifiée par les tests du contrat |
 | Navigation | go_router | Liens profonds, indispensable pour « reprendre l'épisode » |
-| Torrent | **local sur macOS et Windows** | WebTorrent rejoint l'essaim et sert les plages HTTP à mpv sur `127.0.0.1`. Les pairs voient l'adresse IP de l'ordinateur. Sur Android et iOS, la lecture nécessite une API personnelle compatible ; en son absence le lecteur explique la limitation. |
+| Torrent | **local** | WebTorrent sur ordinateur ou [anacrolix/torrent](https://github.com/anacrolix/torrent/tree/v1.66.2) (MPL 2.0) sur mobile rejoint l'essaim et sert les plages HTTP à mpv sur `127.0.0.1`. Les pairs voient l'adresse IP de l'appareil. |
 
 ---
 
@@ -353,6 +353,10 @@ essayer la lecture depuis `flutter run` sur Mac ou Windows, ajoutez
 doit contenir `node` (ou `node.exe`), `server.js`, `video.js`, `package.json`
 et les `node_modules` de `server/streamer` installés pour la machine avec
 Node 22. Une application sans moteur empaqueté affiche une erreur de lecture.
+
+Pour les appareils mobiles, installez Go (version indiquée dans `mobile_stream/go.mod`). Depuis `app/`, avant la compilation Flutter, exécutez `bash mobile_stream/build.sh android` avec `ANDROID_HOME` et le NDK 28.2.13676358, ou `bash mobile_stream/build.sh ios` sur Mac avec Xcode pour un iPhone ARM64. Le simulateur iOS n'embarque pas le moteur. Le script produit des bibliothèques locales ignorées par Git.
+
+`go -C mobile_stream test -tags nosqlite,purego_utp ./...` vérifie la sélection dans les lots. Pour le test de lecture sur Linux, compilez `go -C mobile_stream build -tags nosqlite,purego_utp -buildmode=c-shared -o /tmp/libnyanim.so .`. Lancez `flutter test test/data/local_torrent_engine_test.dart` avec `NYANIM_TEST_MOBILE=/tmp/libnyanim.so`, `NYANIM_TEST_RUNTIME` pointant vers le moteur Node installé et `NYANIM_TEST_FILM` pointant vers un court MKV de test de plus de trois secondes. Ce test compare le décodage FFmpeg du fichier et du flux après un déplacement.
 
 ### Vérifications de la branche autonome
 

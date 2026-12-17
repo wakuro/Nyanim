@@ -18,6 +18,8 @@ htmlcov/
 # Flutter / Dart
 app/.dart_tool/
 /app/build
+app/android/app/src/main/jniLibs/*/libnyanim.*
+app/ios/Flutter/libnyanim.*
 app/.flutter-plugins*
 app/ios/Pods/
 app/**/*.g.dart

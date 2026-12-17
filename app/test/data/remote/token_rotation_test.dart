@@ -169,6 +169,9 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final cards = starterCards.values.take(3).toList();
     await FirstRunStore.save('guest', 'vf', cards);
+    // Modifier ses goûts plus tard n'est pas une déclaration de visionnage.
+    final later = [for (final id in starterCards.keys.skip(3).take(3)) '+$id'];
+    await prefs.setStringList('local.taste.guest', later);
     final dio = Dio();
     addTearDown(() => dio.close(force: true));
     Map<String, dynamic>? synced;
@@ -255,8 +258,9 @@ void main() {
     expect(synced?['initial_likes'], cards.map((c) => c.id).toList());
     expect(
       prefs.getStringList('local.taste.$profile'),
-      prefs.getStringList('local.taste.guest'),
+      [for (final card in cards) '+${card.id}'],
     );
+    expect(prefs.getStringList('local.taste.guest'), later);
     final other = 'other@example.org';
     expect(
       (await auth.register(other, 'password', null)).valueOrNull!.$3,
@@ -302,6 +306,7 @@ void main() {
       ['vf'],
     );
     expect(prefs.getStringList('local.taste.$profile'), hasLength(3));
+    expect(FirstRunStore.initialIds(prefs, profile), cards.map((c) => c.id));
     await prefs.setStringList('local.taste.$profile', []);
     await auth.login(email, 'password');
     expect(prefs.getStringList('local.taste.$profile'), isEmpty);

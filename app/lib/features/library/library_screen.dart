@@ -3,10 +3,12 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/di/providers.dart';
 import '../../core/result.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/repositories/first_run_store.dart';
 import '../../domain/entities/anime.dart';
 import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/user_anime_state.dart';
@@ -61,20 +63,38 @@ final libraryProvider = StreamProvider.autoDispose((ref) {
 });
 
 final libraryCardsProvider = StreamProvider.autoDispose((ref) {
-  return ref.watch(catalogCacheDaoProvider).watchLibraryCards();
+  final profile = ref.watch(profileKeyProvider);
+  final membership = ref.watch(_libraryMembership);
+  final cached = ref.watch(catalogCacheDaoProvider).watchLibraryCards();
+  return cached.asyncMap((cards) async {
+    if (membership.isEmpty) return cards;
+    final missing = membership.split(',').where((id) => !cards.containsKey(id));
+    if (missing.isEmpty) return cards;
+    // Affiches hors ligne uniquement. Ne pas injecter ces cartes dans le
+    // catalogue ni leur attribuer une source ou une langue disponible.
+    final fallback = FirstRunStore.cards(
+      await SharedPreferences.getInstance(),
+      profile,
+    );
+    return {
+      ...cards,
+      for (final id in missing)
+        if (fallback[id] case final card?) id: card,
+    };
+  });
+});
+
+// Les changements de score et de progression ne relancent pas le réseau.
+final _libraryMembership = libraryProvider.select((states) {
+  final ids = [
+    for (final state in states.valueOrNull ?? const <UserAnimeState>[])
+      if (!state.isDeleted) state.animeId,
+  ]..sort();
+  return ids.join(',');
 });
 
 final libraryMetadataProvider = FutureProvider.autoDispose<void>((ref) async {
-  // Les changements de score et de progression ne relancent pas le réseau.
-  final membership = ref.watch(
-    libraryProvider.select((states) {
-      final ids = [
-        for (final state in states.valueOrNull ?? const <UserAnimeState>[])
-          if (!state.isDeleted) state.animeId,
-      ]..sort();
-      return ids.join(',');
-    }),
-  );
+  final membership = ref.watch(_libraryMembership);
   if (membership.isEmpty) return;
 
   final states = ref.read(libraryProvider).requireValue;

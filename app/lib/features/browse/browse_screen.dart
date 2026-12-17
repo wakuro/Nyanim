@@ -57,12 +57,15 @@ class BrowseScreen extends ConsumerWidget {
         if (filter != null) 'f': filter,
         if (value != null) 'g': value,
       };
-      context.go(
-        Uri(
-          path: '/browse',
-          queryParameters: query.isEmpty ? null : query,
-        ).toString(),
-      );
+      final location = Uri(
+        path: '/browse',
+        queryParameters: query.isEmpty ? null : query,
+      ).toString();
+      if (phone && context.canPop()) {
+        context.replace(location);
+      } else {
+        context.go(location);
+      }
     }
 
     final discover =

@@ -14,6 +14,7 @@ import '../../domain/version_policy.dart';
 
 part 'nyaa_availability.dart';
 part 'nyaa_release.dart';
+part 'nyaa_tracks.dart';
 
 /// Le Dio est celui de la source publique, sans session Nyanim.
 class NyaaClient {
@@ -24,6 +25,7 @@ class NyaaClient {
   final Dio _dio;
   final _searches = Pool(3);
   final _numberings = Pool(4);
+  late final _tracks = _Tracks(_dio, _searches);
   // Références identifiées sans ambiguïté pendant la lecture du calendrier.
   final _publishedSources = <(String, int), List<_Release>>{};
   DateTime? _publishedUntil;
@@ -149,27 +151,32 @@ class NyaaClient {
   ) async {
     final works = {for (final card in cards) card.id: _Work(card)}.values;
     final releases = <String, _Release>{};
+    final uncertain = <String, _Release>{};
+    void remember(_Release release) {
+      if (release.hasFrenchSubs) releases[release.hash] = release;
+      if (release.needsTracks) uncertain[release.hash] = release;
+    }
+
     Exception? failure;
     var succeeded = false;
+    final queries = {
+      ..._queries(works),
+      for (final work in works.where((w) => !w.movie).take(50))
+        ..._archiveQueries(work.card.episodeCount, work.titles.values),
+    }.take(16).toList();
     await Future.wait(
-      {
-            ..._queries(works),
-            for (final work in works.where((w) => !w.movie).take(50))
-              ..._archiveQueries(work.card.episodeCount, work.titles.values),
+      queries.map(
+        (query) => _searches.withResource(() async {
+          try {
+            for (final release in await _feed(query: query)) {
+              remember(release);
+            }
+            succeeded = true;
+          } on Exception catch (error) {
+            failure = error;
           }
-          .take(16)
-          .map(
-            (query) => _searches.withResource(() async {
-              try {
-                for (final release in await _feed(query: query)) {
-                  if (release.hasFrenchSubs) releases[release.hash] = release;
-                }
-                succeeded = true;
-              } on Exception catch (error) {
-                failure = error;
-              }
-            }),
-          ),
+        }),
+      ),
     );
     if (!succeeded && failure != null) throw failure!;
     final confirmed = await _available(
@@ -181,33 +188,60 @@ class NyaaClient {
     );
     // Quand une suite occupe tout le flux, chercher le début des parties
     // manquantes par leurs coordonnées de diffusion, puis revérifier le lot.
-    final missing = works
-        .where(
-          (w) =>
-              !w.movie && !confirmed.contains(w.card.id) && w.roots.isNotEmpty,
-        )
-        .take(4);
+    final missing = works.where((w) => !confirmed.contains(w.card.id)).toList();
+    if (missing.isEmpty) return confirmed;
     final before = releases.length;
     await Future.wait(
-      missing.map(
-        (work) => _searches.withResource(() async {
-          final start = await work.lookup(numbering, 1);
-          if (start == null || start.season <= 1) return;
-          try {
-            final query = _seasonQuery(
-              work.roots.values.reduce((a, b) => a.length <= b.length ? a : b),
-              start.season,
-              start.episode,
-            );
-            for (final release in await _feed(query: query)) {
-              if (release.hasFrenchSubs) releases[release.hash] = release;
-            }
-          } on Exception {
-            // Recherche complémentaire facultative.
-          }
-        }),
+      missing
+          .where((w) => !w.movie && w.roots.isNotEmpty)
+          .take(4)
+          .map(
+            (work) => _searches.withResource(() async {
+              final start = await work.lookup(numbering, 1);
+              if (start == null || start.season <= 1) return;
+              try {
+                final query = _seasonQuery(
+                  work.roots.values.reduce(
+                    (a, b) => a.length <= b.length ? a : b,
+                  ),
+                  start.season,
+                  start.episode,
+                );
+                for (final release in await _feed(query: query)) {
+                  remember(release);
+                }
+              } on Exception {
+                // Recherche complémentaire facultative.
+              }
+            }),
+          ),
+    );
+    // Les MULTI internationaux saturent vite les 75 entrées. Les chercher
+    // séparément, uniquement pour les œuvres encore sans preuve française.
+    final extra = _batches(missing, filter: 'multi|multisub|multisubs|batch');
+    await Future.wait(
+      extra
+          .take((12 - queries.length).clamp(0, 2))
+          .map(
+            (query) => _searches.withResource(() async {
+              try {
+                for (final release in await _feed(query: query)) {
+                  remember(release);
+                }
+              } on Exception {
+                // Les preuves du flux français restent valables.
+              }
+            }),
+          ),
+    );
+    final verified = await _tracks.verify(
+      uncertain.values.where(
+        (r) => missing.any((w) => (w.movie || r.batch) && w.candidate(r)),
       ),
     );
+    for (final hash in verified.keys) {
+      releases[hash] = uncertain[hash]!;
+    }
     if (releases.length == before) return confirmed;
     return _available(
       works,
@@ -263,6 +297,21 @@ class NyaaClient {
     BroadcastNumbering? numbering,
   }) async {
     final movie = isMovieKind(anime.kind);
+    // Une fiche multi-saison porte l'année de la série. La saison peut
+    // commencer en décembre et se terminer l'année suivante.
+    final expectedYear = !movie && episode.seasonNumber > 1
+        ? anime.episodes
+                  .where(
+                    (e) =>
+                        e.seasonNumber == episode.seasonNumber &&
+                        e.episodeNumber == 1,
+                  )
+                  .firstOrNull
+                  ?.airDate
+                  ?.year ??
+              (episode.episodeNumber == 1 ? episode.airDate?.year : null) ??
+              anime.seasonYear
+        : anime.seasonYear;
     final aliases = [
       anime.canonicalTitle,
       anime.titleEnglish,
@@ -356,7 +405,7 @@ class NyaaClient {
           episodeNumber,
           absolute,
           false,
-          anime.seasonYear,
+          expectedYear,
         )) {
           found[release.hash] = release;
         }
@@ -372,6 +421,7 @@ class NyaaClient {
               ].nonNulls,
             );
       final feeds = [
+        if (movie) _feed(query: '$titles vostfr|subfrench'),
         if (found.isEmpty)
           _feed(
             uploader: preferredGroup,
@@ -380,6 +430,7 @@ class NyaaClient {
         _feed(
           query: query({
             ...markers,
+            '$season ',
             number,
             if (absolute != null) padded(absolute),
             if (absolute != null && absolute < 100)
@@ -404,7 +455,7 @@ class NyaaClient {
               episodeNumber,
               absolute,
               movie,
-              anime.seasonYear,
+              expectedYear,
             )) {
               continue;
             }
@@ -424,6 +475,13 @@ class NyaaClient {
         if (partQuery != null) collect(_feed(query: partQuery)),
       ]);
       if (!succeeded) throw failure!;
+      if (!movie &&
+          !found.values.any((r) => r.hasFrenchSubs) &&
+          (failure == null || found.isNotEmpty)) {
+        // Indépendant du numéro : réutilisable sur toute la saison. Ne pas
+        // entourer le second OU de guillemets (syntaxe de recherche Nyaa).
+        await collect(_feed(query: '$titles vostfr|subfrench'));
+      }
       if (failure == null &&
           !preferences.dataSaver &&
           !found.values.any((r) => r.language != 'unknown')) {
@@ -444,12 +502,16 @@ class NyaaClient {
 
     final releases = found.values.toList()
       ..sort((a, b) => a.hash.compareTo(b.hash));
+    final verified = await _tracks.verify(
+      releases.where((r) => r.needsTracks && (movie || r.batch)),
+      limit: preferences.dataSaver ? 1 : 6,
+    );
     return selectVersions(
       episodeId: episode.id,
       season: seasonNumber,
       episode: episodeNumber,
       absolute: absolute,
-      sources: releases.map((r) => r.source()),
+      sources: releases.map((r) => r.source(verified: verified[r.hash])),
       preferences: preferences,
     );
   }
