@@ -183,19 +183,13 @@ extension CatalogEnrichment on LocalCatalog {
         : clips[visibleEpisode]?.reference ?? neighbour(visibleEpisode);
     if (target == null) return;
     final texts = await metadata.season(target.tmdb, target.season);
+    late final titles = EpisodeTitleIndex(texts);
     final updates = <String, EpisodeText>{};
     for (final e in clips.entries) {
       var ref = e.value.reference;
       if (ref == null && e.value.title != null) {
         final guess = neighbour(e.key);
-        final title = e.value.title!.trim().toLowerCase();
-        if (guess == null ||
-            title.length < 4 ||
-            texts[guess.episode]?.title?.trim().toLowerCase() != title ||
-            texts.values
-                    .where((v) => v.title?.trim().toLowerCase() == title)
-                    .length !=
-                1) {
+        if (guess == null || !titles.confirms(e.value.title, guess.episode)) {
           continue;
         }
         ref = guess;
@@ -214,6 +208,7 @@ extension CatalogEnrichment on LocalCatalog {
   }
 
   Future<void> _writeClips(String id, Map<String, EpisodeText> updates) async {
+    if (updates.isEmpty) return;
     final db = store.db;
     await db.transaction(() async {
       final rows = await (db.select(
@@ -223,6 +218,7 @@ extension CatalogEnrichment on LocalCatalog {
       for (final row in rows) {
         final item = updates[row.id];
         if (item == null) continue;
+        late final correction = getEpisodeOverride(row.id);
         var title = row.titleFr ?? item.title;
         // Une ancienne valeur de repli anglaise peut déjà occuper titleFr.
         if (item.title != null &&
@@ -230,7 +226,7 @@ extension CatalogEnrichment on LocalCatalog {
             (title == row.title ||
                 frenchEpisodeSummary(item.title) != null &&
                     frenchEpisodeSummary(title) == null)) {
-          final edit = (await getEpisodeOverride(row.id)).valueOrNull;
+          final edit = (await correction).valueOrNull;
           if (edit != null) title = edit.title ?? item.title;
         }
         final previous = row.stillImageUrl;
@@ -241,12 +237,12 @@ extension CatalogEnrichment on LocalCatalog {
             item.image != null &&
             previous != item.image &&
             _originalTmdb(previous) == item.image) {
-          final edit = (await getEpisodeOverride(row.id)).valueOrNull;
+          final edit = (await correction).valueOrNull;
           if (edit != null) still = edit.stillImageUrl ?? item.image;
         }
         var summary = row.overviewFr;
         if (item.synopsis != null && frenchEpisodeSummary(summary) == null) {
-          final edit = (await getEpisodeOverride(row.id)).valueOrNull;
+          final edit = (await correction).valueOrNull;
           if (edit != null) summary = edit.synopsis ?? item.synopsis;
         }
         if (title == row.titleFr &&

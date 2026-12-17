@@ -135,6 +135,7 @@ class SimulcastScreen extends ConsumerWidget {
         byDay: byDay,
         today: today,
         active: actif,
+        loading: async.isLoading,
         onSelect: (day) => ref.read(simulcastDayProvider.notifier).state = day,
         onRetry: async.hasError ? retry : null,
       );
@@ -194,6 +195,7 @@ class SimulcastScreen extends ConsumerWidget {
             day: actif,
             isToday: actif == today,
             entries: duJour,
+            loading: async.isLoading,
             compact: compact,
           );
           return Padding(
@@ -608,12 +610,14 @@ class _DayPanel extends StatelessWidget {
     required this.day,
     required this.isToday,
     required this.entries,
+    required this.loading,
     required this.compact,
   });
 
   final DateTime day;
   final bool isToday;
   final List<SimulcastEntry> entries;
+  final bool loading;
   final bool compact;
 
   @override
@@ -621,12 +625,7 @@ class _DayPanel extends StatelessWidget {
     final p = context.palette;
     final theme = Theme.of(context);
 
-    final empty = _PlanningMessage(
-      message: isToday
-          ? "Rien ne sort aujourd'hui."
-          : 'Rien ne sort ce jour-là.',
-      icon: Icons.nights_stay_outlined,
-    );
+    final empty = _PlanningMessage.emptyDay(loading: loading, isToday: isToday);
     final heading = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -653,7 +652,7 @@ class _DayPanel extends StatelessWidget {
                         ?.copyWith(color: theme.colorScheme.primary),
               ),
               Text(
-                _episodes(entries.length),
+                loading && entries.isEmpty ? '…' : _episodes(entries.length),
                 style: theme.textTheme.bodyMedium,
               ),
             ],
@@ -723,6 +722,18 @@ class _DayPanel extends StatelessWidget {
 }
 
 class _PlanningMessage extends StatelessWidget {
+  factory _PlanningMessage.emptyDay({
+    required bool loading,
+    required bool isToday,
+  }) => _PlanningMessage(
+    message: loading
+        ? 'Chargement du planning…'
+        : isToday
+        ? "Rien ne sort aujourd'hui."
+        : 'Rien ne sort ce jour-là.',
+    icon: loading ? Icons.hourglass_empty_rounded : Icons.nights_stay_outlined,
+  );
+
   const _PlanningMessage({
     required this.message,
     required this.icon,

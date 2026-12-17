@@ -163,19 +163,20 @@ class _AppShellState extends ConsumerState<AppShell> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && ref.read(authStateProvider)) {
+      if (!mounted) return;
+      if (ref.read(authStateProvider)) {
         unawaited(ref.read(playbackCacheProvider).preload());
         ref.listenManual(titleIndexProvider, (_, _) {});
-        ref.listenManual(
-          simulcastProvider.select((state) => state.valueOrNull),
-          (_, entries) {
-            if (mounted && entries != null) {
-              preloadSimulcastPosters(context, entries);
-            }
-          },
-          fireImmediately: true,
-        );
       }
+      final posters = <String>{};
+      ref.listenManual(simulcastProvider.select((state) => state.valueOrNull), (
+        _,
+        entries,
+      ) {
+        if (mounted && entries != null) {
+          preloadSimulcastPosters(context, entries, posters);
+        }
+      }, fireImmediately: true);
     });
   }
 

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/result.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/simulcast_entry.dart';
@@ -67,11 +68,19 @@ Future<T?> _optional<T>(Future<T> Function() work) async {
 class _SearchRequest {
   final first = Completer<Result<List<AnimeCard>, AppFailure>>();
   late final Future<Result<List<SearchHit>, AppFailure>> all;
+  final _cards = <String, AnimeCard>{};
+  final updates = StreamController<List<AnimeCard>>.broadcast();
 
-  void publish(List<AnimeCard> cards) {
-    if (cards.isNotEmpty && !first.isCompleted) {
-      first.complete(Result.ok(cards));
+  Future<void> publish(List<AnimeCard> cards) async {
+    if (updates.isClosed || cards.isEmpty) return;
+    final before = _cards.length;
+    for (final card in cards) {
+      _cards[card.id] = card;
     }
+    if (before == _cards.length) return;
+    final snapshot = _cards.values.toList();
+    if (!first.isCompleted) first.complete(Result.ok(snapshot));
+    updates.add(snapshot);
   }
 }
 
@@ -276,30 +285,45 @@ class LocalCatalog
   Future<Result<List<SearchHit>, AppFailure>> searchEverywhere(String query) =>
       _request(query).all;
 
+  /// Abonnement à la même recherche que [searchEverywhere]. Rejouer les
+  /// cartes déjà reçues si la palette se rouvre pendant les vérifications.
+  Stream<List<AnimeCard>> watchSearchCards(String query) =>
+      Stream<List<AnimeCard>>.multi((out) {
+        final request = _request(query);
+        if (request._cards.isNotEmpty) out.add(request._cards.values.toList());
+        final sub = request.updates.stream.listen(out.add, onDone: out.close);
+        out.onCancel = sub.cancel;
+      }).asyncMap((cards) async {
+        if (store.db.isClosing || cards.isEmpty) return <AnimeCard>[];
+        final visible = await confirmedIds();
+        return cards.where((c) => visible.contains(c.id)).toList();
+      });
+
   _SearchRequest _request(String query) {
     final term = query.trim();
     return _searches.putIfAbsent(term, () {
       final request = _SearchRequest();
       request.all = _search(term, request)
           .then((result) {
-            if (!request.first.isCompleted) {
-              request.first.complete(
-                result.map(
-                  (hits) => hits
-                      .where((h) => h.isCatalogued)
-                      .map((h) => h.toCard())
-                      .toList(),
-                ),
-              );
-            }
+            final cards = result.map(
+              (hits) => [
+                for (final hit in hits)
+                  if (hit.isCatalogued) hit.toCard(),
+              ],
+            );
+            if (!request.first.isCompleted) request.first.complete(cards);
+            request.updates.add(cards.valueOrNull ?? []);
             return result;
           })
           .whenComplete(() {
             if (!request.first.isCompleted) {
               request.first.complete(const Result.err(_unavailable));
             }
+            unawaited(request.updates.close());
             _searches.remove(term);
           });
+      // La première réponse peut être le seul abonné (premier démarrage).
+      request.all.ignore();
       return request;
     });
   }
@@ -313,16 +337,25 @@ class LocalCatalog
       api,
     ) async {
       final raw = await api.search(query.trim());
+      final catalogued = {
+        for (final h in raw)
+          if (h.isCatalogued) h.animeId!,
+      };
       final allowed = (await _verified(
         raw.map((h) => h.toCard()),
         owner: api.plugin,
+        interactive: true,
+        onPartial: (cards) => request.publish([
+          for (final c in cards)
+            if (catalogued.contains(c.id)) c,
+        ]),
         unimported: {
           for (final h in raw)
             if (!h.isCatalogued) h.toCard().id,
         },
       )).map((c) => c.id).toSet();
       final hits = raw.where((h) => allowed.contains(h.toCard().id)).toList();
-      request.publish(
+      await request.publish(
         hits.where((h) => h.isCatalogued).map((h) => h.toCard()).toList(),
       );
       for (final hit in hits.where((h) => !h.isCatalogued)) {
@@ -336,6 +369,7 @@ class LocalCatalog
       }
       return hits;
     });
+    if (store.db.isClosing) return const Result.err(_unavailable);
     final hits = result.valueOrNull;
     if (hits == null) {
       final cached = (await watchBrowseIndex().first).values.where(
@@ -373,9 +407,21 @@ class LocalCatalog
     _SearchRequest request,
   ) async {
     final search = TitleSearch(query);
-    final cards = await _verified(await metadata.search(query));
-    await cache.upsertCards(cards, fromSearch: true);
-    request.publish(cards);
+    Future<List<AnimeCard>> verify(Iterable<AnimeCard> candidates) async {
+      if (store.db.isClosing) return [];
+      final cards = await _verified(
+        candidates,
+        interactive: true,
+        onPartial: request.publish,
+      );
+      if (store.db.isClosing) return [];
+      await request.publish(cards);
+      await cache.upsertCards(cards, fromSearch: true);
+      return cards;
+    }
+
+    final cards = await verify(await metadata.search(query));
+    if (store.db.isClosing) return [];
     bool exact(AnimeCard c) => [
       c.canonicalTitle,
       c.titleRomaji,
@@ -407,9 +453,7 @@ class LocalCatalog
         );
       }),
     );
-    final extra = await _verified(more.expand((batch) => batch));
-    await cache.upsertCards(extra, fromSearch: true);
-    request.publish(extra);
+    final extra = await verify(more.expand((batch) => batch));
     return [
       ...extra.where((c) => !c.isMovie),
       ...cards,
@@ -435,7 +479,20 @@ class LocalCatalog
 
   @override
   Future<Result<List<AnimeCard>, AppFailure>> search(String query) async {
-    final first = await _request(query).first.future;
+    final request = _request(query);
+    // Les écrans sans index préchargé peuvent aussi répondre hors ligne,
+    // sans attendre la requête de métadonnées lancée en parallèle.
+    if (!request.first.isCompleted && query.trim().isNotEmpty) {
+      final local = await _optional(() => watchBrowseIndex().first);
+      if (local != null && !request.first.isCompleted) {
+        final hits = TitleSearch(query).results(local, [], SearchKind.all);
+        if (hits.isNotEmpty) {
+          return Result.ok([for (final h in hits) local[h.animeId]!]);
+        }
+      }
+    }
+    final first = await request.first.future;
+    if (store.db.isClosing) return const Result.err(_unavailable);
     final visible = await confirmedIds();
     return first.map(
       (cards) => cards.where((c) => visible.contains(c.id)).toList(),
@@ -472,16 +529,55 @@ class LocalCatalog
   }
 
   @override
-  Future<Result<List<SimulcastEntry>, AppFailure>> getSimulcast() async {
-    final result = await _merge(metadata.schedule, (api) => api.schedule());
+  Future<Result<List<SimulcastEntry>, AppFailure>> getSimulcast({
+    void Function(List<SimulcastEntry>)? onPartial,
+  }) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    // Vérifier chaque planning dès sa réception, sans attendre une autre
+    // instance. Garder les homonymes dans le même lot pour la comparaison.
+    Future<List<SimulcastEntry>> verify(List<SimulcastEntry> entries) async {
+      if (store.db.isClosing || entries.isEmpty) return [];
+      final ordered = [...entries]
+        ..sort((a, b) {
+          final first = a.day == today;
+          if (first != (b.day == today)) return first ? -1 : 1;
+          return a.airsAt.compareTo(b.airsAt);
+        });
+      final sent = <String>{};
+      Future<void> publish(List<AnimeCard> cards) async {
+        if (onPartial == null || store.db.isClosing) return;
+        final added = cards.map((c) => c.id).where(sent.add).toSet();
+        if (added.isNotEmpty) {
+          onPartial(ordered.where((e) => added.contains(e.anime.id)).toList());
+        }
+      }
+
+      final cards = await _verified(
+        ordered.map((e) => e.anime),
+        onPartial: onPartial == null ? null : publish,
+      );
+      await publish(cards);
+      final ids = cards.map((c) => c.id).toSet();
+      return ordered.where((e) => ids.contains(e.anime.id)).toList();
+    }
+
+    final result = await _merge(
+      () async => verify(await metadata.schedule()),
+      (api) async => verify(await api.schedule()),
+    );
     final rows = result.valueOrNull;
-    if (rows != null) {
-      final ids = (await _verified(rows.map((e) => e.anime)))
-          .map((c) => c.id)
-          .toSet();
-      rows.removeWhere((e) => !ids.contains(e.anime.id));
-      rows.sort((a, b) => a.airsAt.compareTo(b.airsAt));
-      await cache.upsertCards(rows.map((e) => e.anime).toList());
+    if (rows != null && rows.isNotEmpty && !store.db.isClosing) {
+      // Une preuve peut avoir expiré ou sa source avoir été désactivée
+      // pendant la réponse d'une autre instance.
+      final ids = await confirmedIds();
+      final merged = mergeAirings(rows.where((e) => ids.contains(e.anime.id)));
+      rows
+        ..clear()
+        ..addAll(merged);
+      await cache.upsertCards(
+        {for (final e in rows) e.anime.id: e.anime}.values.toList(),
+      );
     }
     return result;
   }

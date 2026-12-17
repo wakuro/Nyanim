@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:anima/data/sources/nyaa.dart';
@@ -43,14 +44,14 @@ ${published == null ? '' : '<pubDate>${HttpDate.format(published).replaceFirst('
 <n:seeders>$seeds</n:seeders><n:leechers>4</n:leechers><n:size>$size</n:size></item>''';
 
 NyaaClient _client(
-  String? Function(Uri uri) feed, {
+  FutureOr<String?> Function(Uri uri) feed, {
   Future<Map<int, int>> Function(String, int)? seasonStarts,
 }) {
   final dio = Dio(BaseOptions(baseUrl: 'https://account.invalid/'));
   dio.interceptors.add(
     InterceptorsWrapper(
-      onRequest: (options, handler) {
-        final items = feed(options.uri);
+      onRequest: (options, handler) async {
+        final items = await feed(options.uri);
         if (items == null) {
           handler.reject(DioException(requestOptions: options));
           return;
@@ -134,6 +135,150 @@ void main() {
   final foolCard = _card('fool', 'Fool Night', year: 2026, count: 12);
   String details(String key, String text) =>
       '<div>Info hash:</div><div><kbd>${key * 40}</kbd></div><div id="torrent-description">$text</div>';
+
+  test(
+    'les preuves arrivent avant le flux lent, une seule fois et sans homonyme',
+    () async {
+      final slow = Completer<String>();
+      final first = Completer<void>();
+      final partials = <Set<String>>[];
+      final client = _client((uri) {
+        final query = uri.queryParameters['q']!;
+        if (query.contains('multi')) return '';
+        if (query.contains('Case Closed')) return slow.future;
+        return _item('Twin (2000) VOSTFR', 'a');
+      });
+      final lookup = client.availableProgressive(
+        [
+          _card('old', 'Twin', movie: true, year: 2000),
+          _card('new', 'Twin', movie: true, year: 2020),
+          conan,
+        ],
+        _unknown,
+        onPartial: (ids) async {
+          partials.add(ids);
+          if (!first.isCompleted) first.complete();
+        },
+      );
+      await first.future.timeout(const Duration(seconds: 2));
+      expect(partials, [
+        {'old'},
+      ]);
+      slow.complete(
+        _item('Twin VOSTFR', 'b') + _item('Case Closed EP123 VOSTFR', 'c'),
+      );
+      expect(await lookup, {'old', conan.id});
+      expect(partials, [
+        {'old'},
+        {conan.id},
+      ]);
+    },
+  );
+
+  test('file partagée, promotion des doublons interactifs et trois accès au maximum', () async {
+    final full = Completer<void>();
+    final next = Completer<void>();
+    final gates = List.generate(3, (_) => Completer<void>());
+    final calls = <String>[];
+    var active = 0, peak = 0;
+    final client = _client((uri) async {
+      final q = uri.queryParameters['q']!;
+      final i = calls.length;
+      calls.add(q);
+      active++;
+      if (active > peak) peak = active;
+      if (i == 2) full.complete();
+      if (i == 3) next.complete();
+      if (i < 3) await gates[i].future;
+      active--;
+      return _item('Case Closed EP123 VOSTFR', 'c');
+    });
+    final background = client.available([
+      for (var i = 0; i < 40; i++) _card('id$i', 'Series $i'),
+    ], _unknown);
+    await full.future.timeout(const Duration(seconds: 2));
+    final queued = client.available([conan], _unknown);
+    final promoted = client.availableProgressive(
+      [conan],
+      _unknown,
+      interactive: true,
+      onPartial: (_) async {},
+    );
+    final episode = client.sources(_blue, _episode, _prefs);
+    gates.first.complete();
+    await next.future.timeout(const Duration(seconds: 2));
+    gates[1].complete();
+    gates[2].complete();
+    await Future.wait([background, queued, promoted, episode]);
+    expect(peak, 3);
+    expect(calls[3], contains('Case Closed'));
+    expect(calls[4], contains('Blue Box'));
+    expect(calls.where((q) => q.contains('Case Closed')), hasLength(1));
+  });
+
+  test(
+    'flux groupé réutilisé pour le bon épisode et les autres groupes',
+    () async {
+      final client = _client((uri) {
+        final q = uri.queryParameters['q']!;
+        if (q.contains('Fool Night') && q.contains('Case Closed')) {
+          return _item('[Fans] Fool Night S01E06-08 VOSTFR', 'a');
+        }
+        return _item('[Team] Fool Night S01E07 VF', 'b');
+      });
+      expect(await client.available([foolCard, conan], _unknown), {'fool'});
+      final result = await client.sources(fool, seventh, _prefs);
+      expect(
+        result.candidates.map((s) => s.infoHash[0]),
+        unorderedEquals(['a', 'b']),
+      );
+      const ninth = Episode(
+        id: 'fool:s1:e9',
+        seasonNumber: 1,
+        episodeNumber: 9,
+      );
+      expect((await client.sources(fool, ninth, _prefs)).candidates, isEmpty);
+    },
+  );
+
+  test(
+    'titres chiffrés, saisons françaises et lots avec bornes explicites',
+    () async {
+      const show = Anime(
+        id: 'mob',
+        canonicalTitle: 'Mob Psycho 100 (TV) - 2ème Saison',
+        kind: 'tv',
+        status: 'finished',
+        numberOfSeasons: 1,
+        episodes: [],
+      );
+      final client = _client((uri) {
+        if (!uri.queryParameters['q']!.contains('"Mob Psycho 100"')) return '';
+        return _item(
+              '[Fans] Mob Psycho 100 Saison 2 - Épisodes 01 à 10 VOSTFR',
+              'a',
+            ) +
+            _item('[Team] Mob Psycho 100 S02 [Batch 05-09] SUBFRENCH', 'b') +
+            _item('Mob Psycho 100 S02 [Batch 08-12] VOSTFR', 'c') +
+            _item('Mob Psycho 100 S01 VOSTFR', 'd') +
+            _item('Mob Psycho 100 S02E01-S03E12 VOSTFR', 'e');
+      });
+      expect(
+        await client.available([_card(show.id, show.canonicalTitle)], _unknown),
+        {'mob'},
+      );
+      final result = await client.sources(show, seventh, _prefs);
+      expect(result.seasonNumber, 2);
+      expect(
+        result.candidates.map((s) => s.infoHash[0]),
+        unorderedEquals(['a', 'b']),
+      );
+      expect(
+        result.candidates.every((s) => !s.flags.contains('unbounded_batch')),
+        isTrue,
+      );
+    },
+  );
 
   test('Fool Night : lot S01 sans numéro, VF et alternatives dans le flux français partagé', () async {
     var french = 0;

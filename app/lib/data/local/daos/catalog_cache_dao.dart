@@ -4,6 +4,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:drift/drift.dart';
 
 import '../../../domain/entities/anime.dart';
+import '../../../domain/series.dart';
 import '../../../domain/entities/episode.dart';
 import '../../../domain/entities/continue_watching.dart';
 import '../../../domain/entities/simulcast_entry.dart';
@@ -550,16 +551,24 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
         .where((id) => id.startsWith('anilist:'))
         .toList();
     if (ids.isEmpty) return Stream.value(const []);
+    final previous = <String, String>{};
+    for (final id in ids) {
+      final part = seriesPart(id);
+      if (part == null || part.index == 0) continue;
+      final before = part.ids[part.index - 1];
+      if (part.season - seriesPart(before)!.season <= 1) previous[id] = before;
+    }
+    final trackedIds = {...ids, ...previous.values};
     final states = attachedDatabase.animeStates;
     final changes = customSelect(
       'SELECT 1',
-      readsFrom: {episodeProgressTable, cachedEpisodes, states},
+      readsFrom: {episodeProgressTable, cachedEpisodes, cachedAnimes, states},
     );
     return changes.watch().asyncMap((_) async {
       final progress = episodeProgressTable;
       final rows = await (select(
         progress,
-      )..where((p) => p.animeId.isIn(ids))).get();
+      )..where((p) => p.animeId.isIn(trackedIds))).get();
       final completed = <String, int>{};
       final seen = <String, Set<int>>{};
       final firstKnown = <String, int>{};
@@ -592,20 +601,51 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
       }
       final tracked = await (select(
         states,
-      )..where((s) => s.animeId.isIn(ids))).get();
+      )..where((s) => s.animeId.isIn(trackedIds))).get();
+      final excluded = <String>{};
       for (final state in tracked) {
         if (state.isDeleted ||
             state.status == 'dropped' ||
             state.status == 'on_hold') {
           completed.remove(state.animeId);
+          excluded.add(state.animeId);
         } else if (state.episodesWatched > 0 &&
             !firstKnown.containsKey(state.animeId)) {
           completed.putIfAbsent(state.animeId, () => state.episodesWatched);
         }
       }
+      // Une fin vérifiée ouvre uniquement le premier épisode de la suite
+      // immédiate. La preuve VOSTFR de cet épisode reste requise en aval.
+      if (previous.isNotEmpty) {
+        final totals = {
+          for (final row
+              in await (select(cachedAnimes)..where(
+                    (a) =>
+                        a.id.isIn(previous.values) &
+                        a.status.equals('finished'),
+                  ))
+                  .get())
+            row.id: row.numberOfEpisodes,
+        };
+        for (final entry in previous.entries) {
+          final id = entry.key;
+          final before = entry.value;
+          final total = totals[before];
+          if (total == null ||
+              total <= 0 ||
+              excluded.contains(id) ||
+              completed.containsKey(id) ||
+              firstKnown.containsKey(id) ||
+              firstKnown[before] != 1 ||
+              completed[before] != total) {
+            continue;
+          }
+          completed[id] = 0;
+        }
+      }
       final next = <String, String>{};
       for (final e in completed.entries) {
-        if (e.value >= section.episodeNumbers[e.key]!) continue;
+        if (e.value >= (section.episodeNumbers[e.key] ?? 0)) continue;
         final id = '${e.key}:s1:e${e.value + 1}';
         if (!started.contains(id)) next[e.key] = id;
       }

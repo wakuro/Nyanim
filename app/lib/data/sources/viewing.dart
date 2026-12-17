@@ -11,6 +11,8 @@ class Viewing {
   bool _completed = false;
   bool _hasRows = false;
   double? _time;
+  int? _seriesCount;
+  int? _seriesTotal;
 
   int get count => _hasRows ? _seen.length : _legacy;
   int get next {
@@ -26,20 +28,22 @@ class Viewing {
 
   double? fraction(AnimeCard card) {
     if (card.isMovie) return _time;
-    final total = card.episodeCount ?? 0;
-    if (total <= 0 || count == 0) return null;
-    return (count / total).clamp(0, 1);
+    final total = _seriesCount == null ? card.episodeCount : _seriesTotal;
+    final watched = _seriesCount ?? count;
+    if (total == null || total <= 0 || watched == 0) return null;
+    return (watched / total).clamp(0, 1);
   }
 
   String? label(AnimeCard card) {
-    if (card.isMovie || count == 0) return null;
+    final watched = _seriesCount ?? count;
+    if (card.isMovie || watched == 0) return null;
     final ratio = fraction(card);
-    if (ratio == null) return '$count ép. vu${count > 1 ? 's' : ''}';
+    if (ratio == null) return '$watched ép. vu${watched > 1 ? 's' : ''}';
     final percent = (ratio * 100)
         .toStringAsFixed(1)
         .replaceFirst(RegExp(r'\.0$'), '')
         .replaceFirst('.', ',');
-    return '$count/${card.episodeCount} ép. · $percent %';
+    return '$watched/${_seriesTotal ?? card.episodeCount} ép. · $percent %';
   }
 
   bool hide(AnimeCard card) {
@@ -71,17 +75,19 @@ List<HomeSection> _personalize(
 ) {
   final result = <HomeSection>[];
   for (final section in sections) {
-    final items = section.items.where((c) {
-      final history = progress[c.id];
-      if (history == null) return true;
-      // Une nouvelle preuve peut précéder le remplacement des sections.
-      // Ne pas faire ressurgir le numéro déjà vu entre ces deux écritures.
-      if (section.key == 'latest_episodes' &&
-          history._numbers.contains(section.episodeNumbers[c.id])) {
-        return false;
-      }
-      return !history.hide(c);
-    }).toList();
+    final items = seriesCards(
+      section.items.where((c) {
+        final history = progress[c.id];
+        if (history == null) return true;
+        // Une nouvelle preuve peut précéder le remplacement des sections.
+        // Ne pas faire ressurgir le numéro déjà vu entre ces deux écritures.
+        if (section.key == 'latest_episodes' &&
+            history._numbers.contains(section.episodeNumbers[c.id])) {
+          return false;
+        }
+        return !history.hide(c);
+      }),
+    );
     if (items.isEmpty) continue;
     result.add(
       HomeSection(
@@ -176,6 +182,43 @@ extension ViewingHistory on LocalCatalog {
         if (v != null &&
             row.read<String>('episode_id') == _episodeKey(id, v.count)) {
           v._lastSeenConfirmed = true;
+        }
+      }
+    }
+    // Cumuler seulement pour l'affichage. Les trous, la disponibilité et
+    // la position du prochain épisode se calculent toujours sur la saison.
+    final groups = {
+      for (final id in result.keys)
+        if (seriesPart(id) case final part?) part.ids,
+    };
+    if (groups.isNotEmpty) {
+      final ids = groups.expand((ids) => ids).toSet();
+      final totals = {
+        for (final row in await (db.select(
+          db.cachedAnimes,
+        )..where((a) => a.id.isIn(ids))).get())
+          if (row.status != 'not_yet_released') row.id: row.numberOfEpisodes,
+      };
+      for (final group in groups) {
+        final members = group
+            .where(
+              (id) => totals.containsKey(id) || (result[id]?.count ?? 0) > 0,
+            )
+            .toList();
+        if (members.length < 2) continue;
+        final watched = members.fold(
+          0,
+          (n, id) => n + (result[id]?.count ?? 0),
+        );
+        if (watched == 0) continue;
+        final complete = members.every((id) => (totals[id] ?? 0) > 0);
+        final total = complete
+            ? members.fold(0, (n, id) => n + totals[id]!)
+            : null;
+        for (final id in members) {
+          result.putIfAbsent(id, Viewing.new)
+            .._seriesCount = watched
+            .._seriesTotal = total;
         }
       }
     }

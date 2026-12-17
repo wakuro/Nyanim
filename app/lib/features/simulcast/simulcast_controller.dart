@@ -16,12 +16,11 @@ final simulcastProvider =
       SimulcastController,
       AsyncValue<List<SimulcastEntry>>
     >((ref) {
-      final session = ref.watch(accountSessionProvider);
       return SimulcastController(
         ref.watch(catalogRepositoryProvider),
-        session == null && ref.watch(appConfigProvider).demo
+        ref.watch(appConfigProvider).demo
             ? null
-            : 'simulcast.v2.${session?.databaseFile ?? guestDatabaseFile}',
+            : 'simulcast.v2.${ref.watch(profileKeyProvider)}',
       );
     });
 
@@ -48,9 +47,12 @@ class SimulcastController
     // Même durée de fraîcheur que le cache du serveur. L'erreur reste
     // visible jusqu'au réessai, même si l'accueil vient d'être actualisé.
     final last = _received;
+    final now = DateTime.now();
     if (last != null &&
         !state.hasError &&
-        DateTime.now().difference(last) >= const Duration(minutes: 15)) {
+        (now.day != last.day ||
+            now.isBefore(last) ||
+            now.difference(last) >= const Duration(minutes: 15))) {
       refresh();
     }
   }
@@ -58,13 +60,28 @@ class SimulcastController
   Future<void> refresh() =>
       _pending ??= _refresh().whenComplete(() => _pending = null);
 
+  // Compléter l'instantané pendant les vérifications. Une correction d'heure
+  // remplace le même épisode et un retour disque tardif reste secondaire.
+  void _preview(List<SimulcastEntry> entries, {bool fromDisk = false}) {
+    if (!mounted || entries.isEmpty) return;
+    final previous = state.valueOrNull ?? const <SimulcastEntry>[];
+    final merged = mergeAirings(
+      fromDisk ? [...entries, ...previous] : [...previous, ...entries],
+    );
+    state = const AsyncLoading<List<SimulcastEntry>>().copyWithPrevious(
+      AsyncData(merged),
+    );
+  }
+
   Future<void> _refresh() async {
     if (state.hasError) {
       final previous = state.valueOrNull;
       state = previous == null ? const AsyncLoading() : AsyncData(previous);
     }
     try {
-      final result = await _catalog.getSimulcast();
+      final result = _catalog is LocalCatalog
+          ? await _catalog.getSimulcast(onPartial: _preview)
+          : await _catalog.getSimulcast();
       if (!mounted) return;
       final entries = result.valueOrNull;
       if (entries == null) throw result.errorOrNull!;
@@ -94,11 +111,16 @@ class SimulcastController
             ? await _catalog.confirmedIds()
             : null;
         if (!mounted || _received != null) return;
-        state = AsyncData([
+        final restored = [
           for (final item in jsonDecode(raw) as List)
             if (ids == null || ids.contains(item['id']))
               _decode(item as Map<String, dynamic>),
-        ]);
+        ];
+        if (ids == null) {
+          state = AsyncData(restored);
+        } else {
+          _preview(restored, fromDisk: true);
+        }
       }
     } on Exception {
       // Cache illisible ou stockage indisponible : la requête continue.

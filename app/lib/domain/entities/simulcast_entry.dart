@@ -1,5 +1,17 @@
 import 'anime.dart';
 
+/// Une date seule ne doit pas écraser une heure de diffusion connue.
+List<SimulcastEntry> mergeAirings(Iterable<SimulcastEntry> entries) {
+  final merged = <(String, Object), SimulcastEntry>{};
+  for (final e in entries) {
+    final key = (e.anime.id, e.episodeNumber ?? e.airsAt);
+    if (e.timeIsEstimated || merged[key]?.timeIsEstimated != true) {
+      merged[key] = e;
+    }
+  }
+  return merged.values.toList()..sort((a, b) => a.airsAt.compareTo(b.airsAt));
+}
+
 /// Une case du planning de diffusion.
 ///
 /// Le serveur déduit l'heure des publications passées : TMDB ne donne qu'une

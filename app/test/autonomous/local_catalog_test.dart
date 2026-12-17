@@ -26,7 +26,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Metadata extends Mock implements MetadataClient {}
 
-class _Nyaa extends Mock implements NyaaClient {}
+class _Nyaa extends Mock implements NyaaClient {
+  @override
+  Future<Set<String>> availableProgressive(
+    List<AnimeCard> cards,
+    Future<BroadcastNumbering?> Function(String) numbering, {
+    required Future<void> Function(Set<String>) onPartial,
+    bool interactive = false,
+  }) async {
+    final found = await available(cards, numbering);
+    await onPartial(found);
+    return found;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -143,6 +155,41 @@ void main() {
       localPlayback: true,
     );
   }
+
+  test(
+    'le compteur cumule les saisons sans déplacer la reprise locale',
+    () async {
+      final catalog = desktop();
+      const first = AnimeCard(
+        id: 'anilist:154587',
+        canonicalTitle: 'Frieren',
+        kind: 'tv',
+        status: 'finished',
+        episodeCount: 28,
+      );
+      const second = AnimeCard(
+        id: 'anilist:182255',
+        canonicalTitle: 'Frieren 2',
+        kind: 'tv',
+        status: 'finished',
+        episodeCount: 10,
+      );
+      await catalog.cache.upsertCards([first, second]);
+      for (final id in [first.id, second.id]) {
+        await db.episodeProgressDao.upsert(
+          EpisodeProgressTableCompanion.insert(
+            episodeId: '$id:s1:e1',
+            animeId: id,
+            isCompleted: const Value(true),
+            updatedAt: DateTime.now(),
+          ),
+        );
+      }
+      final progress = (await catalog.viewing())[second.id]!;
+      expect(progress.next, 2);
+      expect(progress.label(second), '2/38 ép. · 5,3 %');
+    },
+  );
 
   EpisodeSources versions(String lang, {List<String> flags = const []}) =>
       EpisodeSources(
@@ -1194,6 +1241,69 @@ void main() {
                   .searchEverywhere('jujutsu kaisen'))
               .valueOrNull!;
       expect(hits.map((h) => h.animeId), [show.id, movie.id]);
+    },
+  );
+  test(
+    'la recherche simple ouvre le cache même si les métadonnées tardent',
+    () async {
+      final catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
+      await catalog.searchEverywhere('Exemple');
+      final pending = Completer<List<AnimeCard>>();
+      when(() => metadata.search('Exemple')).thenAnswer((_) => pending.future);
+      final quick = catalog.search('Exemple');
+      final all = catalog.searchEverywhere('Exemple');
+      try {
+        final result = await quick.timeout(const Duration(seconds: 1));
+        expect(result.valueOrNull!.single.id, card.id);
+      } finally {
+        pending.complete([card]);
+        await all;
+      }
+    },
+  );
+  test(
+    'une preuve connue répond avant la vérification des autres résultats',
+    () async {
+      final catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
+      await catalog.searchEverywhere('Exemple');
+      const other = AnimeCard(
+        id: 'anilist:2',
+        canonicalTitle: 'Exemple 2',
+        kind: 'tv',
+        status: 'finished',
+      );
+      final pending = Completer<Set<String>>();
+      final aliases = Completer<List<String>>();
+      when(() => metadata.search('Exem'))
+          .thenAnswer((_) async => [other, card]);
+      when(() => nyaa.available(any(), any()))
+          .thenAnswer((_) => pending.future);
+      when(() => nyaa.discover('Exem')).thenAnswer((_) => aliases.future);
+      final first = catalog.search('Exem');
+      final all = catalog.searchEverywhere('Exem');
+      final stream = StreamIterator(catalog.watchSearchCards('Exem'));
+      const limit = Duration(seconds: 1);
+      try {
+        final quick = await first.timeout(limit);
+        expect(quick.valueOrNull!.map((c) => c.id), [card.id]);
+        expect(await stream.moveNext().timeout(limit), isTrue);
+        expect(stream.current.map((c) => c.id), [card.id]);
+        pending.complete({other.id});
+        expect(await stream.moveNext().timeout(limit), isTrue);
+        expect(stream.current.map((c) => c.id), [card.id, other.id]);
+        await catalog.store.save(SourcePlugin.nyaa().change(enabled: false));
+        expect(
+          await catalog.watchSearchCards('Exem').first.timeout(limit),
+          isEmpty,
+        );
+      } finally {
+        if (!pending.isCompleted) pending.complete({});
+        aliases.complete([]);
+        await stream.cancel();
+        await all;
+      }
+      expect((await all).valueOrNull, isEmpty);
+      verify(() => metadata.search('Exem')).called(1);
     },
   );
   test(

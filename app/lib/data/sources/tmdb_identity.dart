@@ -1,12 +1,31 @@
 part of 'metadata.dart';
 
+/// Index d'une seule saison. Ani.zip utilise parfois un accent grave à la
+/// place de l'apostrophe. Garder les accents, numéros et autres ponctuations.
+class EpisodeTitleIndex {
+  EpisodeTitleIndex(Map<int, EpisodeText> texts) {
+    for (final entry in texts.entries) {
+      final key = _key(entry.value.title);
+      if (key.length < 4) continue;
+      _numbers[key] = _numbers.containsKey(key) ? null : entry.key;
+    }
+  }
+
+  final _numbers = <String, int?>{};
+  static String _key(String? title) =>
+      title?.trim().toLowerCase().replaceAll('`', "'").replaceAll('’', "'") ??
+      '';
+
+  bool confirms(String? title, int episode) => _numbers[_key(title)] == episode;
+}
+
 /// Les numéros TVDB sont des coordonnées de diffusion, pas nécessairement
 /// celles de TMDB. Un décalage connu mais incompatible interdit le repli.
 class _Match {
   const _Match(this.number, this.link, {this.grouped});
   final int number;
   final _SeasonLink? link;
-  final Map<int, EpisodeText>? grouped;
+  final EpisodeTitleIndex? grouped;
 
   EpisodeReference? episode(int n, _Json row) {
     final season = _positive(row['seasonNumber']);
@@ -14,15 +33,13 @@ class _Match {
     if (season == null || episode == null) return null;
     if (grouped case final texts?) {
       final absolute = _positive(row['absoluteEpisodeNumber']);
-      final title = _text(row['title']?['fr']);
+      final titles = row['title'];
       if (absolute == null ||
-          title == null ||
-          title.length < 4 ||
+          titles is! _Json ||
           row['tvdbShowId'] != link?.tvdb ||
           link?.tvdb == null ||
           link?.episode(n, season, episode) == null ||
-          texts[absolute]?.title != title ||
-          texts.values.where((e) => e.title == title).length != 1) {
+          !texts.confirms(_text(titles['fr']), absolute)) {
         return null;
       }
       return (tmdb: number, type: 'tv', season: 1, episode: absolute);
@@ -174,7 +191,11 @@ extension _TmdbLookup on MetadataClient {
                 await season(number, typed!.season!);
               } on DioException catch (error) {
                 if (error.response?.statusCode != 404) return null;
-                return _Match(number, typed, grouped: await season(number, 1));
+                return _Match(
+                  number,
+                  typed,
+                  grouped: EpisodeTitleIndex(await season(number, 1)),
+                );
               }
             }
             return _Match(number, typed);

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../shared/widgets/app_shell.dart';
 import '../../shared/widgets/clay/clay_chip.dart';
 import '../../shared/widgets/clay/clay_progress.dart';
@@ -227,7 +228,7 @@ class BrowseScreen extends ConsumerWidget {
     }
 
     result.sort((a, b) => (b.averageScore ?? 0).compareTo(a.averageScore ?? 0));
-    return result;
+    return seriesCards(result);
   }
 
   /// Les genres réellement présents en cache. Une liste figée d'AniList

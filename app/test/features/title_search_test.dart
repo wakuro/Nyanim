@@ -1,5 +1,6 @@
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/features/search/title_search.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -47,6 +48,36 @@ void main() {
       expect(find('totoro').single.title, 'Mon voisin Totoro');
     },
   );
+
+  test('la frappe dans un grand index retrouve le dernier alias en tête', () {
+    final cards = {
+      for (var i = 0; i < 5000; i++)
+        '$i': AnimeCard(
+          id: '$i',
+          canonicalTitle: 'La légende de la lune $i',
+          titleRomaji: 'Tsuki no Densetsu $i',
+          titleEnglish: 'Legend of the Moon $i',
+          kind: 'tv',
+          status: 'finished',
+        ),
+      card.id: card,
+    };
+    final index = TitleIndex()..prepare(cards.values);
+    List<SearchHit> find(String q) =>
+        TitleSearch(q).results(cards, [], SearchKind.all, index: index);
+    expect(find('lune'), hasLength(24));
+    final times = <int>[];
+    for (final query in ['c', 'ch', 'chi', 'chih', 'chihir', 'chihro']) {
+      final clock = Stopwatch()..start();
+      final hits = find(query);
+      times.add(clock.elapsedMicroseconds);
+      expect(hits.first.animeId, card.id);
+    }
+    // Une marge large pour le mode debug et les machines de CI partagées.
+    debugPrint('Recherche locale, ${cards.length} fiches (µs) : $times');
+    times.sort();
+    expect(times[times.length ~/ 2], lessThan(50000));
+  });
 
   test(
     'les homonymes restent distincts et les doublons ouvrent la fiche connue',

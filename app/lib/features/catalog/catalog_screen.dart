@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../shared/widgets/app_shell.dart';
@@ -249,10 +250,20 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
 
     final overallResume = _nextEpisode(allEpisodes, progress);
     final isMovie = isMovieKind(detail?.kind ?? cached?.kind ?? '');
-    final links = fresh != null && public && !widget.autoplay
+    final related = fresh != null && public && !widget.autoplay
         ? ref.watch(relatedProvider(widget.animeId)).valueOrNull ??
               const <AnimeCard>[]
         : const <AnimeCard>[];
+    final part = isMovie ? null : seriesPart(widget.animeId);
+    final siblings = <String, AnimeCard>{
+      if (part != null && !widget.autoplay)
+        ...ref.watch(seriesCardsProvider(part.ids.first)),
+      for (final card in related)
+        if (part != null && part.ids.contains(card.id)) card.id: card,
+    };
+    final links = seriesCards(
+      related.where((card) => !siblings.containsKey(card.id)),
+    );
     final ranges = <AnimeSeasonInfo>[];
     if (!isMovie &&
         seasons.length <= 1 &&
@@ -401,6 +412,28 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
       );
     }
 
+    final seriesSelector = part == null || widget.autoplay
+        ? null
+        : _SeasonSelector(
+            portrait: portrait,
+            active: part.index,
+            seasons: [
+              for (final (index, id) in part.ids.indexed)
+                if (id == widget.animeId || siblings.containsKey(id))
+                  AnimeSeasonInfo(
+                    seasonNumber: index,
+                    title: seriesPart(id)!.label,
+                  ),
+            ],
+            onSelected: (n) {
+              final id = part.ids[n];
+              if (id != widget.animeId) {
+                context.replace('/catalog/$id', extra: siblings[id]);
+              }
+            },
+          );
+    final grouped =
+        seriesSelector != null && ranges.isEmpty && seasons.length <= 1;
     final options = ranges.isNotEmpty ? ranges : seasons;
     final selector = _SeasonSelector(
       portrait: portrait,
@@ -408,15 +441,17 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
           ? [AnimeSeasonInfo(seasonNumber: activeSeason)]
           : options,
       active: first ?? activeSeason,
-      onSelected: (n) => setState(() {
-        _scrollTimer?.cancel();
-        if (ranges.isNotEmpty) {
-          _pendingEpisode = _visibleEpisode = _range = n;
-        } else {
-          _pendingEpisode = _visibleEpisode = null;
-          _season = n;
-        }
-      }),
+      onSelected: (n) {
+        setState(() {
+          _scrollTimer?.cancel();
+          if (ranges.isNotEmpty) {
+            _pendingEpisode = _visibleEpisode = _range = n;
+          } else {
+            _pendingEpisode = _visibleEpisode = null;
+            _season = n;
+          }
+        });
+      },
     );
     return CustomScrollView(
       // Préparer environ une rangée supplémentaire, avec la même clé de
@@ -424,6 +459,17 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
       scrollCacheExtent: const ScrollCacheExtent.pixels(480),
       slivers: [
         SliverToBoxAdapter(child: header),
+        if (seriesSelector != null &&
+            (!grouped || (allEpisodes.isEmpty && (failed || detail != null))))
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: gutter),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: seriesSelector,
+              ),
+            ),
+          ),
         if (!portrait && links.isNotEmpty)
           SliverToBoxAdapter(child: _RelatedTitles(links, film: isMovie)),
         if (failed && allEpisodes.isEmpty)
@@ -473,14 +519,17 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                   // Le sélecteur de saison occupe la place du titre plutôt
                   // qu'une rangée à lui : « Saison 2 » dit déjà qu'on regarde
                   // des épisodes. Une œuvre à saison unique garde le mot.
-                  (portrait && detail != null) ||
-                          ranges.isNotEmpty ||
-                          seasons.length > 1
-                      ? selector
-                      : Text(
-                          'Épisodes',
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
+                  if (grouped)
+                    seriesSelector
+                  else
+                    (portrait && detail != null) ||
+                            ranges.isNotEmpty ||
+                            options.length > 1
+                        ? selector
+                        : Text(
+                            'Épisodes',
+                            style: Theme.of(context).textTheme.headlineSmall,
+                          ),
                   if (episodes.isNotEmpty && portrait)
                     _EpisodeViewButton(
                       count: episodes.length,

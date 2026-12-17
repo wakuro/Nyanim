@@ -10,6 +10,7 @@ import '../../core/result.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/repositories/first_run_store.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../shared/widgets/app_shell.dart';
@@ -255,14 +256,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final deLaNature = actifs.where((e) => _matchKind(e, nature)).toList();
 
     final search = TitleSearch(recherche);
-    final visibles = deLaNature
+    List<_Entry> grouped(Iterable<_Entry> entries) =>
+        distinctSeries(entries, (e) => e.state.animeId);
+    final filtered = deLaNature
         .where((e) => filtre == null || e.state.status == filtre)
         .where(
           (e) =>
               recherche.isEmpty || (e.card != null && search.matches(e.card!)),
         )
         .toList();
-    visibles.sort(_comparer(tri));
+    filtered.sort((a, b) => b.state.updatedAt.compareTo(a.state.updatedAt));
+    final visibles = grouped(filtered)..sort(_comparer(tri));
     final criteria = [
       if (nature != LibraryKind.all) _kindLabels[nature]!,
       if (filtre != null) _statusLabels[filtre]!,
@@ -319,14 +323,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     phone: phone,
                     kindCounts: {
                       for (final kind in LibraryKind.values)
-                        kind: actifs.where((e) => _matchKind(e, kind)).length,
+                        kind: grouped(actifs.where((e) => _matchKind(e, kind)))
+                            .length,
                     },
                     statusCounts: {
-                      null: deLaNature.length,
+                      null: grouped(deLaNature).length,
                       for (final status in WatchStatus.values)
-                        status: deLaNature
-                            .where((e) => e.state.status == status)
-                            .length,
+                        status: grouped(
+                          deLaNature.where((e) => e.state.status == status),
+                        ).length,
                     },
                     resultCount: visibles.length,
                     onClear: criteria.isNotEmpty && visibles.isNotEmpty

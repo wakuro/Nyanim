@@ -17,7 +17,7 @@ class _Work {
       card.titleNative,
     ].nonNulls) {
       final hint = movie ? null : _season.firstMatch(name);
-      final title = name.substring(0, hint?.start ?? name.length).trim();
+      final title = _baseTitle(name.substring(0, hint?.start ?? name.length));
       if (_key(title).isEmpty) continue;
       if (_splitSeason.hasMatch(name)) split = true;
       if (hint != null) seasons.add(int.parse(hint[1] ?? hint[2]!));
@@ -91,13 +91,17 @@ class _Work {
     );
   }
 
-  Future<BroadcastNumbering?> lookup(_Numbering numbering, int local) async {
-    try {
-      return await numbering('${card.id}:s1:e$local');
-    } on Exception {
-      return null;
-    }
-  }
+  final _lookups = <int, Future<BroadcastNumbering?>>{};
+  Future<Map<int, int>>? _starts;
+
+  Future<BroadcastNumbering?> lookup(_Numbering numbering, int local) =>
+      _lookups.putIfAbsent(local, () async {
+        try {
+          return await numbering('${card.id}:s1:e$local');
+        } on Exception {
+          return null;
+        }
+      });
 }
 
 Future<HomeSection> _published(
@@ -231,15 +235,19 @@ Iterable<String> _batches(
   if (terms.isNotEmpty) yield '${terms.join('|')} $filter';
 }
 
-Future<Set<String>> _available(
+Future<void> _available(
   Iterable<_Work> works,
   Iterable<_Release> releases,
   _Numbering numbering,
   Pool pool,
   Future<Map<int, int>> Function(String, int)? seasonStarts,
+  Set<String> confirmed,
+  Future<void> Function(Set<String>) report,
+  int lookupLimit,
 ) async {
   final matches = <_Release, Set<String>>{};
   final deferred = <_Work, List<_Release>>{};
+  final pending = <_Release>{};
   for (final work in works) {
     final count = work.card.episodeCount;
     for (final release in releases.where(work.candidate)) {
@@ -247,29 +255,45 @@ Future<Set<String>> _available(
       if (!work.movie &&
           (work.needsMapping(release) || (count != null && first > count))) {
         (deferred[work] ??= []).add(release);
+        pending.add(release);
       } else {
         (matches[release] ??= {}).add(work.card.id);
       }
     }
   }
-  Set<String> confirmed() => {
-    for (final ids in matches.values)
-      if (ids.length == 1) ids.single,
+  // Une preuve directe ne peut être publiée que si aucune autre fiche
+  // n'est encore susceptible de revendiquer cette même version.
+  Future<void> publish() {
+    final ids = <String>{};
+    for (final entry in matches.entries) {
+      if (entry.value.length != 1 || pending.contains(entry.key)) continue;
+      final id = entry.value.single;
+      entry.key.confirmedFor.add(id);
+      ids.add(id);
+    }
+    return report(ids);
+  }
+
+  await publish();
+  if (deferred.isEmpty) return;
+  final needed = {
+    for (final entry in deferred.entries)
+      if (!confirmed.contains(entry.key.card.id)) ...entry.value,
+    for (final entry in matches.entries)
+      if (entry.value.length == 1 && !confirmed.contains(entry.value.single))
+        entry.key,
   };
-  final direct = confirmed();
   await Future.wait(
     deferred.keys
-        .where((w) => !direct.contains(w.card.id))
+        .where((w) => deferred[w]!.any(needed.contains))
         .map(
           (work) => pool.withResource(() async {
             final card = work.card;
             final start = await work.lookup(numbering, 1);
             if (start == null) return;
-            final lookups = <int, BroadcastNumbering?>{1: start};
-            Map<int, int>? starts;
             // Une valeur absolue n'est pas un numéro local. Retrouver un
             // candidat via le début de la fiche, puis vérifier l'épisode même.
-            for (final release in deferred[work]!) {
+            for (final release in deferred[work]!.where(needed.contains)) {
               final first = release.first ?? 1;
               final base = release.season == null
                   ? start.absolute
@@ -284,10 +308,14 @@ Future<Set<String>> _available(
                     count < 50) {
                   continue;
                 }
+                final Map<int, int> starts;
                 try {
-                  starts ??= await seasonStarts(card.id, count);
+                  starts = await (work._starts ??= seasonStarts(
+                    card.id,
+                    count,
+                  ));
                 } on Exception {
-                  starts = const {};
+                  continue;
                 }
                 final bound = starts[release.season];
                 if (bound == null) continue;
@@ -296,11 +324,11 @@ Future<Set<String>> _available(
               if (card.episodeCount != null && local > card.episodeCount!) {
                 continue;
               }
-              if (!lookups.containsKey(local)) {
-                if (lookups.length >= 4) continue;
-                lookups[local] = await work.lookup(numbering, local);
+              if (work._lookups.length >= lookupLimit &&
+                  !work._lookups.containsKey(local)) {
+                continue;
               }
-              final mapped = lookups[local];
+              final mapped = await work.lookup(numbering, local);
               if (mapped == null || !work.matches(release, mapped)) {
                 continue;
               }
@@ -309,5 +337,6 @@ Future<Set<String>> _available(
           }),
         ),
   );
-  return confirmed();
+  pending.clear();
+  await publish();
 }

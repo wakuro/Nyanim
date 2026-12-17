@@ -28,23 +28,23 @@ class PublicArtwork {
 
 /// Les demandes en vol sont partagées mais une erreur est relançable.
 class _Recent<K, V> {
-  _Recent(this.limit, {this.cacheable});
+  _Recent(this.limit, {this.cacheable, this.ttl = const Duration(minutes: 15)});
   final int limit;
+  final Duration ttl;
   final bool Function(V)? cacheable;
   final _pending = <K, Future<V>>{};
   final _cache = <K, ({DateTime at, V value})>{};
 
   Future<V> read(K key, Future<V> Function() load) {
-    final old = _cache[key];
-    if (old != null &&
-        DateTime.now().difference(old.at) < const Duration(minutes: 15)) {
+    final old = _cache.remove(key);
+    if (old != null && DateTime.now().difference(old.at) < ttl) {
+      _cache[key] = old;
       return Future.value(old.value);
     }
     return _pending.putIfAbsent(key, () async {
       try {
-        final value = await load();
-        if (cacheable?.call(value) == false) return value;
-        _cache.remove(key);
+        final value = await Future.sync(load);
+        if (limit == 0 || cacheable?.call(value) == false) return value;
         _cache[key] = (at: DateTime.now(), value: value);
         if (_cache.length > limit) _cache.remove(_cache.keys.first);
         return value;
@@ -96,7 +96,7 @@ Document _verified(String source, String path) {
 }
 
 bool _fr(Document doc) =>
-    doc.documentElement?.attributes['lang']?.split('-').first == 'fr';
+    _language(doc.documentElement?.attributes['lang']) == 'fr';
 
 String? _frenchMeta(Document doc, String name) => _fr(doc)
     ? _text(

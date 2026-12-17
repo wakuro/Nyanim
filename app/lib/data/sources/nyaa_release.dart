@@ -1,7 +1,33 @@
 part of 'nyaa.dart';
 
-final _titles = TitleIndex();
-String _key(String s) => _titles.normalize(s).replaceAll(' ', '');
+// Conserver les mots courts, les répétitions et tous les chiffres du titre.
+final _letters = <String, String>{
+  for (final group in [
+    'aàáâäãåā',
+    'cçćč',
+    'eéèêëē',
+    'iìíîïī',
+    'nñń',
+    'oòóôöõøō',
+    'sšś',
+    'uùúûüū',
+    'yýÿ',
+    'zžź',
+  ])
+    for (final letter in group.substring(1).split('')) letter: group[0],
+  'œ': 'oe',
+  'æ': 'ae',
+  'ß': 'ss',
+};
+final _accented = RegExp('[${_letters.keys.join()}]');
+final _separators = RegExp(
+  r'[^\p{L}\p{N}\p{M}]+|[\u0300-\u036f]',
+  unicode: true,
+);
+String _key(String s) => s
+    .toLowerCase()
+    .replaceAllMapped(_accented, (m) => _letters[m[0]]!)
+    .replaceAll(_separators, '');
 
 RegExp _pattern(String pattern) => RegExp(pattern, caseSensitive: false);
 
@@ -18,13 +44,20 @@ final _technical = _pattern(
   r'hevc|av1|x26[45]|aac|flac|uncensored|repack)\b',
 );
 final _season = _pattern(
-  r'\b(?:s(?:eason|aison)?\s*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th) season)(?=\b|e\d)',
+  r'\b(?:s(?:eason|aison)?\s*(\d{1,2})|(\d{1,2})(?:(?:st|nd|rd|th)\s+season|(?:re|[eè]me|e)\s+saison))(?=\b|e\d)',
 );
+final _tvSuffix = _pattern(r'\s*\(TV\)\s*$');
+String _baseTitle(String name) => name
+    .trim()
+    .replaceFirst(RegExp(r'\s+[-–—]$'), '')
+    .replaceFirst(_tvSuffix, '')
+    .trim();
 final _year = RegExp(r'\b(19\d\d|20\d\d)\b');
 final _number = _pattern(
-  r'(?:\b(?:episodes?|ep?)\s*|[\[(]\s*|\s+[-–—]\s*|\s+(?!\d+\s+[-–—]\s+\d))(\d{1,5})(?:v\d+)?\b'
-  r'(?:\s*[-–—~]\s*(?:s(\d{1,2})e|ep?)?(\d{1,5})(?:v\d+)?\b)?',
+  r'(?:(?<!\w)(?:[eé]pisodes?|ep?)\s*|[\[(]\s*|\s+[-–—]\s*|\s+(?!\d+\s+[-–—]\s+\d))(\d{1,5})(?:v\d+)?\b'
+  r'(?:\s*(?:[-–—~]|\sà\s)\s*(?:s(\d{1,2})e|ep?)?(\d{1,5})(?:v\d+)?\b)?',
 );
+final _numberedBatch = _pattern(r'\bbatch\s+(?=\d{1,5}\s*[-–—~]\s*\d{1,5}\b)');
 final _invalidTail = _pattern(
   r'^\s*(?:\.\d|[-–—~+/,&]\s*(?:s\d+e|ep?)?\d)|\b(?:part|cour|ova|oav|special|movie|trailer|extras?|ncop|nced|vol|disc|sample)\d*\b',
 );
@@ -59,6 +92,8 @@ class _Release {
   final int? season, first, last, year;
   final int seeders, leechers, size;
   final Set<String> aliases;
+  // Les références suivent la durée de vie du flux qui les a fournies.
+  final confirmedFor = <String>{};
   final DateTime? publishedAt;
   bool get batch => last != null || (season != null && first == null);
   bool get hasFrenchSubs => language == 'vostfr' || language == 'multi';
@@ -108,6 +143,7 @@ class _Release {
     final body = raw
         .substring(prefix?.end ?? 0)
         .replaceAll('_', ' ')
+        .replaceAll(_numberedBatch, ' ')
         .replaceAll(RegExp(r'(?<!\d)\.|\.(?!\d)'), ' ');
     // Couper les tags avant de lire les chiffres : ni résolution, ni codec,
     // ni saison citée dans un synonyme ne désignent l'épisode.

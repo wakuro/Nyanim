@@ -21,6 +21,10 @@ Tu peux **continuer sans compte**. Pour retrouver ton suivi sur plusieurs appare
 
 ## Qu’est-ce que je regarde ce soir ?
 
+La **recherche** affiche dès la première lettre les titres déjà vérifiés sur ton appareil. Les autres résultats arrivent à mesure que les sources confirment la VOSTFR. Dès l’ouverture de Nyanim, le **Planning** recharge les sorties enregistrées pour ton profil et vérifie en priorité celles du jour.
+
+Pour les séries reconnues par l’index de Nyanim, une seule affiche regroupe les saisons. Sur la fiche, touche le nom de la saison pour choisir une autre saison ou partie disponible. Chacune garde ses épisodes vus, sa position de lecture et ses corrections. L’[index embarqué](app/tool/series_index.py) utilise les correspondances TVDB et TMDB de [Fribb/anime-lists](https://github.com/Fribb/anime-lists).
+
 Tu as vu les huit épisodes disponibles d’une saison qui en comptera douze ? La série quitte l’accueil. Elle revient dans **À suivre** dès que le neuvième est disponible en VOSTFR. Tu peux toujours la retrouver dans ta bibliothèque.
 
 Pour découvrir les sorties de la semaine, **Derniers épisodes sortis** regroupe les publications VOSTFR de Tsundere-Raws. Une série y apparaît une seule fois, même si l’épisode existe en plusieurs qualités.

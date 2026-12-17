@@ -9,6 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/appearance_controller.dart';
 import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../domain/entities/continue_watching.dart';
 import '../../domain/repositories/catalog_repository.dart';
 import '../../shared/widgets/app_shell.dart';

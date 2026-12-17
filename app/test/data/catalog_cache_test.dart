@@ -19,6 +19,61 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('À suivre attend tous les épisodes de la saison précédente', () async {
+    final db = AppDatabase.inMemory();
+    addTearDown(db.close);
+    final dao = db.catalogCacheDao;
+    const first = 'anilist:154587';
+    const second = 'anilist:182255';
+    await dao.upsertCards(const [
+      AnimeCard(
+        id: first,
+        canonicalTitle: 'Frieren',
+        kind: 'tv',
+        status: 'finished',
+        episodeCount: 3,
+      ),
+    ]);
+    final section = HomeSection(
+      key: '_airings',
+      title: 'Diffusions',
+      items: const [
+        AnimeCard(
+          id: second,
+          canonicalTitle: 'Frieren 2',
+          kind: 'tv',
+          status: 'releasing',
+        ),
+      ],
+      episodeNumbers: const {second: 4},
+      airedAt: {second: DateTime.now().toUtc()},
+    );
+    Future<void> save(String id, int n, bool complete) =>
+        db.episodeProgressDao.upsert(
+          EpisodeProgressTableCompanion.insert(
+            episodeId: '$id:s1:e$n',
+            animeId: id,
+            isCompleted: Value(complete),
+            progressSeconds: const Value(120),
+            updatedAt: DateTime.now(),
+          ),
+        );
+    await save(first, 1, true);
+    await save(first, 3, true);
+    expect(await dao.watchNextEpisodes(section).first, isEmpty);
+    await save(first, 2, true);
+    expect(
+      (await dao.watchNextEpisodes(section).first).single.episodeId,
+      '$second:s1:e1',
+    );
+    await save(second, 1, false);
+    expect(await dao.watchNextEpisodes(section).first, isEmpty);
+    await save(second, 1, true);
+    expect(
+      (await dao.watchNextEpisodes(section).first).single.episodeId,
+      '$second:s1:e2',
+    );
+  });
   test('À suivre : prochain inédit sans sauter un épisode, puis passage en reprise', () async {
     final db = AppDatabase.inMemory();
     addTearDown(db.close);

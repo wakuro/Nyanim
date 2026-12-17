@@ -133,6 +133,27 @@ void main() {
   });
 
   testWidgets(
+    'téléphone : une lettre affiche déjà le cache sans lancer le réseau',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 844);
+      t.view.viewInsets = const FakeViewPadding(bottom: 320);
+      addTearDown(t.view.reset);
+      await _ouvrir(t, depot, cache: [_fiche]);
+      await t.enterText(find.byType(TextField), 'N');
+      await t.pump();
+      expect(find.text(_fiche.displayTitle).hitTestable(), findsOneWidget);
+      expect(find.text('Recherche en cours…'), findsNothing);
+      await t.pump(const Duration(milliseconds: 300));
+      verifyNever(() => depot.search(any()));
+      verifyNever(() => depot.searchEverywhere(any()));
+      await t.tap(find.text(_fiche.displayTitle));
+      await t.pumpAndSettle();
+      expect(find.text('Fiche film'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'catalogue dès 120 ms puis TMDB, réouverture dès la première image',
     (t) async {
       final remote = Completer<Result<List<SearchHit>, AppFailure>>();

@@ -21,6 +21,8 @@ part 'season_index.dart';
 part 'tmdb_identity.dart';
 
 typedef _Json = Map<String, dynamic>;
+typedef _HomeResult = ({List<HomeSection> sections, bool complete});
+typedef _CategoryResult = ({List<AnimeCard> items, bool hasNext});
 typedef EpisodeReference = ({int tmdb, String type, int season, int episode});
 
 /// Le Dio de contenu est fourni sans session ni jeton de compte.
@@ -31,7 +33,49 @@ class MetadataClient {
   final Dio _dio;
   final ui.PlatformDispatcher _dispatcher;
   final _mappings = _Recent<String, _Json>(16);
+  // Seules les réponses publiques sont partagées. Les listes restent propres
+  // à chaque appelant pour le filtrage par profil et par source.
+  final _schedules = _Recent<(int, int), List<SimulcastEntry>>(
+    1,
+    ttl: const Duration(minutes: 2),
+  );
+  final _homes = _Recent<(int, int, int), _HomeResult>(
+    1,
+    ttl: const Duration(seconds: 45),
+    cacheable: (r) => r.complete,
+  );
+  final _categories = _Recent<(String, int), _CategoryResult>(
+    24,
+    ttl: const Duration(minutes: 2),
+  );
+  final _searches = _Recent<String, List<AnimeCard>>(
+    32,
+    ttl: const Duration(minutes: 2),
+  );
+  // Une réouverture doit pouvoir actualiser la dernière diffusion.
+  final _details = _Recent<String, Anime>(0);
   final _links = <String, List<AnimeCard>>{};
+  final _siblings = _Recent<String, List<AnimeCard>>(
+    32,
+    ttl: const Duration(hours: 1),
+  );
+  Future<List<AnimeCard>> seriesMembers(List<String> ids) =>
+      _siblings.read(ids.join(','), () async {
+        final numbers = ids
+            .map((id) => int.parse(id.substring('anilist:'.length)))
+            .toList();
+        final data = await _query(
+          r'''
+      query Seasons($ids: [Int]!) {
+        Page(perPage: 50) { media(id_in: $ids, type: ANIME, isAdult: false, format_in: [TV, TV_SHORT, ONA]) { ...Card } }
+      }
+    ''',
+          {'ids': numbers},
+        );
+        return _cards(_rows(data['Page'], 'media'))
+            .where((c) => ids.contains(c.id) && !c.isMovie)
+            .toList();
+      });
   List<AnimeCard> related(String id) => _links[id] ?? const [];
 
   // Les bornes ne servent qu'au découpage de la grille. Les identifiants
@@ -375,16 +419,19 @@ class MetadataClient {
       'movies' => 'format: MOVIE, status: FINISHED, sort: POPULARITY_DESC',
       _ => throw ArgumentError.value(key),
     };
-    final data = await _query(_category.replaceFirst('FILTER', filter), {
-      'page': page,
-      'size': key == 'top_month' ? 10 : 20,
+    final cached = await _categories.read((filter, page), () async {
+      final data = await _query(_category.replaceFirst('FILTER', filter), {
+        'page': page,
+        'size': key == 'top_month' ? 10 : 20,
+      });
+      final result = data['Page'];
+      final rows = _rows(result, 'media');
+      return (
+        items: _cards(rows),
+        hasNext: rows.isNotEmpty && result['pageInfo']?['hasNextPage'] == true,
+      );
     });
-    final result = data['Page'];
-    final rows = _rows(result, 'media');
-    return (
-      items: _cards(rows),
-      hasNext: rows.isNotEmpty && result['pageInfo']?['hasNextPage'] == true,
-    );
+    return (items: cached.items.toList(), hasNext: cached.hasNext);
   }
 
   String _quarter(DateTime now) =>
@@ -392,6 +439,24 @@ class MetadataClient {
 
   Future<List<HomeSection>> home() async {
     final now = DateTime.now();
+    final result = await _homes.read((
+      now.year,
+      now.month,
+      now.day,
+    ), () => _loadHome(now));
+    return [
+      for (final section in result.sections)
+        HomeSection(
+          key: section.key,
+          title: section.title,
+          items: section.items.toList(),
+          episodeNumbers: Map.of(section.episodeNumbers),
+          airedAt: Map.of(section.airedAt),
+        ),
+    ];
+  }
+
+  Future<_HomeResult> _loadHome(DateTime now) async {
     final season = _quarter(now);
     final since = _seconds(now.subtract(const Duration(days: 7)));
     final data = await _query(_home, {
@@ -402,25 +467,23 @@ class MetadataClient {
     });
     // Ne pas limiter les séries suivies aux vingt premières affiches du rail.
     final latest = <String, ({AnimeCard card, int episode, int at})>{};
-    var calendar = data['latest_episodes'];
-    final entries = _rows(calendar, 'airingSchedules').toList();
-    for (
-      var page = 2;
-      page <= 10 && calendar['pageInfo']?['hasNextPage'] == true;
-      page++
-    ) {
+    final calendar = data['latest_episodes'];
+    final entries = _rows(calendar, 'airingSchedules');
+    var complete = true;
+    if (calendar['pageInfo']?['hasNextPage'] == true) {
       try {
-        calendar = (await _query(_airings, {
-          'page': page,
-          'since': since,
-          'now': _seconds(now),
-        }))['latest_episodes'];
-        final more = _rows(calendar, 'airingSchedules');
-        if (more.isEmpty) break;
-        entries.addAll(more);
+        await for (final more in _airingPages(
+          _airings,
+          'latest_episodes',
+          {'since': since, 'now': _seconds(now)},
+          start: 2,
+          end: 10,
+        )) {
+          entries.addAll(more);
+        }
       } on Exception {
-        // Conserver les résultats déjà reçus si une page devient indisponible.
-        break;
+        // Afficher les données reçues et permettre un nouvel essai immédiat.
+        complete = false;
       }
     }
     for (final row in entries) {
@@ -469,7 +532,7 @@ class MetadataClient {
       }
     }
     final aired = latest.values.toList()..sort((a, b) => b.at.compareTo(a.at));
-    return [
+    final sections = [
       HomeSection(
         key: 'top_month',
         title: 'Top 10 des tendances',
@@ -495,16 +558,22 @@ class MetadataClient {
         items: _cards(_rows(data['movies'], 'media')),
       ),
     ].where((s) => s.items.isNotEmpty).toList();
+    return (sections: sections, complete: complete);
   }
 
   Future<List<AnimeCard>> search(String query) async {
     final search = query.trim();
     if (search.isEmpty) return const [];
-    final data = await _query(_search, {'search': search});
-    return _cards(_rows(data['Page'], 'media'));
+    final cards = await _searches.read(search, () async {
+      final data = await _query(_search, {'search': search});
+      return _cards(_rows(data['Page'], 'media'));
+    });
+    return cards.toList();
   }
 
-  Future<Anime> detail(String id) async {
+  Future<Anime> detail(String id) => _details.read(id, () => _loadDetail(id));
+
+  Future<Anime> _loadDetail(String id) async {
     final key = RegExp(r'^(anilist|tmdb:movie|tmdb:tv):([1-9]\d*)$')
         .firstMatch(id);
     final number = int.tryParse(key?.group(2) ?? '');
@@ -645,21 +714,55 @@ class MetadataClient {
     );
   }
 
+  // AniList renvoie parfois lastPage=100 quelle que soit la fenêtre. Deux
+  // pages par requête, lues dans l'ordre, avec arrêt sur hasNextPage.
+  Stream<List<_Json>> _airingPages(
+    String query,
+    String field,
+    _Json variables, {
+    int start = 1,
+    int? end,
+  }) async* {
+    var page = start;
+    while (end == null || page <= end) {
+      final data = await _query(query, {
+        ...variables,
+        'page': page,
+        'following': page + 1,
+      });
+      for (final key in [
+        field,
+        if (data.containsKey('following')) 'following',
+      ]) {
+        final result = data[key];
+        final rows = _rows(result, 'airingSchedules');
+        if (rows.isEmpty) return;
+        yield rows;
+        if (page == end || result['pageInfo']?['hasNextPage'] != true) return;
+        page++;
+      }
+    }
+  }
+
   Future<List<SimulcastEntry>> schedule() async {
     // Même fenêtre que SimulcastScreen, y compris au changement d'heure.
     final now = DateTime.now();
-    final from = DateTime(now.year, now.month, now.day - 2);
-    final until = DateTime(now.year, now.month, now.day + 5);
+    final from = _seconds(DateTime(now.year, now.month, now.day - 2)) - 1;
+    final until = _seconds(DateTime(now.year, now.month, now.day + 5));
+    final entries = await _schedules.read((
+      from,
+      until,
+    ), () => _loadSchedule(from, until));
+    return entries.toList();
+  }
+
+  Future<List<SimulcastEntry>> _loadSchedule(int from, int until) async {
     final entries = <SimulcastEntry>[];
     final seen = <(String, int)>{};
-    for (var page = 1; ; page++) {
-      final data = await _query(_schedule, {
-        'page': page,
-        'from': _seconds(from) - 1,
-        'until': _seconds(until),
-      });
-      final result = data['Page'];
-      final rows = _rows(result, 'airingSchedules');
+    await for (final rows in _airingPages(_schedule, 'Page', {
+      'from': from,
+      'until': until,
+    })) {
       for (final row in rows) {
         final media = row['media'];
         final card = media is _Json ? _card(media) : null;
@@ -680,7 +783,6 @@ class MetadataClient {
           ),
         );
       }
-      if (rows.isEmpty || result['pageInfo']?['hasNextPage'] != true) break;
     }
     return entries..sort((a, b) => a.airsAt.compareTo(b.airsAt));
   }
@@ -860,13 +962,15 @@ query Category($page: Int!, $size: Int!) {
 ''';
 
 const _airings = r'''
-query Airings($page: Int!, $since: Int!, $now: Int!) {
-  latest_episodes: Page(page:$page, perPage:50) {
+query Airings($page: Int!, $following: Int!, $since: Int!, $now: Int!) {
+  latest_episodes: Page(page:$page, perPage:50) { ...RecentPage }
+  following: Page(page:$following, perPage:50) { ...RecentPage }
+}
+fragment RecentPage on Page {
     pageInfo { hasNextPage }
     airingSchedules(airingAt_greater: $since, airingAt_lesser: $now, sort: TIME_DESC) {
       episode airingAt media { ...Card season endDate { year month day } nextAiringEpisode { episode } }
     }
-  }
 }
 ''';
 
@@ -914,12 +1018,14 @@ query Detail($id: Int!, $now: Int!) {
 ''';
 
 const _schedule = r'''
-query Schedule($page: Int!, $from: Int!, $until: Int!) {
-  Page(page: $page, perPage: 50) {
+query Schedule($page: Int!, $following: Int!, $from: Int!, $until: Int!) {
+  Page(page: $page, perPage: 50) { ...SchedulePage }
+  following: Page(page: $following, perPage: 50) { ...SchedulePage }
+}
+fragment SchedulePage on Page {
     pageInfo { hasNextPage }
     airingSchedules(airingAt_greater: $from, airingAt_lesser: $until, sort: TIME) {
       episode airingAt media { ...Card }
     }
-  }
 }
 ''';

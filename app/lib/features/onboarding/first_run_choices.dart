@@ -36,11 +36,30 @@ class _ChoicesState extends ConsumerState<_Choices> {
       searching = term.length >= 2;
     });
     if (!searching) return;
-    debounce = Timer(const Duration(milliseconds: 380), () async {
+    debounce = Timer(const Duration(milliseconds: 110), () async {
       try {
-        final response = await ref.read(catalogRepositoryProvider).search(term);
-        if (mounted && request == revision) {
+        final repo = ref.read(catalogRepositoryProvider);
+        final first = repo.search(term);
+        final all = repo.searchEverywhere(term);
+        all.ignore();
+        final response = await first;
+        if (!mounted || request != revision) return;
+        setState(() {
           results = response.valueOrNull ?? [];
+          searching = results.isEmpty;
+        });
+        final hits = (await all).valueOrNull;
+        if (mounted && request == revision && hits != null) {
+          final local = {for (final c in results) c.id: c};
+          results = TitleSearch(term)
+              .results(
+                local,
+                hits.where((h) => h.isCatalogued).toList(),
+                SearchKind.all,
+                catalogMatches: local.keys.toSet(),
+              )
+              .map((hit) => local[hit.animeId] ?? hit.toCard())
+              .toList();
         }
       } catch (_) {
         /* La sélection embarquée fonctionne aussi hors ligne. */
@@ -51,7 +70,12 @@ class _ChoicesState extends ConsumerState<_Choices> {
 
   void toggle(AnimeCard card) {
     final chosen = widget.chosen;
-    if (chosen.remove(card.id) == null) {
+    final selected = chosen.keys
+        .where((id) => seriesKey(id) == seriesKey(card.id))
+        .firstOrNull;
+    if (selected != null) {
+      chosen.remove(selected);
+    } else {
       if (chosen.length >= kTasteMaxPerSide) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -136,14 +160,16 @@ class _ChoicesState extends ConsumerState<_Choices> {
               spacing: gap,
               runSpacing: gap,
               children: [
-                for (final card in cards.values)
+                for (final card in seriesCards(cards.values))
                   SizedBox(
                     width: width - .01,
                     height: width * 1.5,
                     child: _Pick(
                       key: ValueKey(card.id),
                       card: card,
-                      selected: widget.chosen.containsKey(card.id),
+                      selected: widget.chosen.keys.any(
+                        (id) => seriesKey(id) == seriesKey(card.id),
+                      ),
                       onTap: () => toggle(card),
                     ),
                   ),

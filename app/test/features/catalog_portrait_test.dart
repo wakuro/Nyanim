@@ -29,6 +29,7 @@ const _summary =
 void main() {
   Future<void> render(
     WidgetTester t, {
+    String start = _id,
     Size size = const Size(390, 844),
     double scale = 1,
     int count = 28,
@@ -68,14 +69,15 @@ void main() {
       ],
     );
     final router = GoRouter(
-      initialLocation: '/catalog/$_id',
+      initialLocation: '/catalog/$start',
       routes: [
         ShellRoute(
           builder: (_, _, child) => Scaffold(body: child),
           routes: [
             GoRoute(
               path: '/catalog/:id',
-              builder: (_, _) => const CatalogScreen(animeId: _id),
+              builder: (_, state) =>
+                  CatalogScreen(animeId: state.pathParameters['id']!),
             ),
           ],
         ),
@@ -136,6 +138,63 @@ void main() {
     );
     await t.pumpAndSettle();
   }
+
+  testWidgets('Frieren change de saison dans la fiche et lit le bon épisode', (
+    t,
+  ) async {
+    const first = 'anilist:154587';
+    const second = 'anilist:182255';
+    await render(
+      t,
+      start: first,
+      extra: [
+        for (final id in [first, second]) ...[
+          animeDetailProvider(id).overrideWith(
+            (_) async => Anime(
+              id: id,
+              canonicalTitle: 'Frieren',
+              kind: 'tv',
+              status: 'finished',
+              episodes: [
+                Episode(
+                  id: '$id:s1:e1',
+                  seasonNumber: 1,
+                  episodeNumber: 1,
+                  titleFr: 'Départ $id',
+                ),
+              ],
+            ),
+          ),
+          cachedCardProvider(id).overrideWith((_) => Stream.value(null)),
+          animeStateProvider(id).overrideWith((_) => Stream.value(null)),
+          animeEpisodeProgressProvider(id)
+              .overrideWith((_) => Stream.value({})),
+          relatedProvider(id).overrideWith(
+            (_) async => [
+              for (final other in [first, second])
+                if (other != id)
+                  AnimeCard(
+                    id: other,
+                    canonicalTitle: 'Frieren',
+                    kind: 'tv',
+                    status: 'finished',
+                  ),
+            ],
+          ),
+        ],
+      ],
+    );
+    await t.tap(find.text('Saison 1'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Saison 2'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1. Départ $second'));
+    await t.pumpAndSettle();
+    expect(find.text('/player/$second:s1:e1?animeId=$second'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('Saison 2'), findsOneWidget);
+  });
 
   testWidgets('390 : décor plein cadre, reprise, rail préchauffé et lecture', (
     t,

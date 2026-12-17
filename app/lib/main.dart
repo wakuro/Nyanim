@@ -161,6 +161,9 @@ class _SessionApp extends ConsumerWidget {
     final AccountSession? session = ref.watch(accountSessionProvider);
     if (!ref.watch(appConfigProvider).demo) {
       ref.watch(sourceRefreshProvider);
+      // Le même contrôleur sert à la session invitée et aux comptes. Écouter
+      // son identité seule évite de reconstruire la navigation à chaque lot.
+      ref.watch(simulcastProvider.notifier);
       ref.watch(releaseUpdatesProvider);
       if (!ref.watch(needsOnboardingProvider)) {
         ref.watch(firstRunLibraryProvider);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show HttpDate, HttpException;
 
 import 'package:dio/dio.dart';
@@ -16,6 +17,43 @@ part 'nyaa_availability.dart';
 part 'nyaa_release.dart';
 part 'nyaa_tracks.dart';
 
+// Les flux, pages et fiches partagent trois places. Une demande interactive
+// peut promouvoir une requête déjà en attente sans la lancer deux fois.
+class _SearchQueue {
+  final _urgent = <Object, Completer<void>>{};
+  final _background = <Object, Completer<void>>{};
+  var _active = 0;
+
+  void promote(Object key) {
+    final waiting = _background.remove(key);
+    if (waiting != null) _urgent[key] = waiting;
+  }
+
+  Future<T> run<T>(
+    Object key,
+    bool interactive,
+    Future<T> Function() fetch,
+  ) async {
+    if (_active < 3) {
+      _active++;
+    } else {
+      final ready = Completer<void>();
+      (interactive ? _urgent : _background)[key] = ready;
+      await ready.future;
+    }
+    try {
+      return await fetch();
+    } finally {
+      final queue = _urgent.isEmpty ? _background : _urgent;
+      if (queue.isEmpty) {
+        _active--;
+      } else {
+        queue.remove(queue.keys.first)!.complete();
+      }
+    }
+  }
+}
+
 /// Le Dio est celui de la source publique, sans session Nyanim.
 class NyaaClient {
   NyaaClient(Dio dio, {this.seasonStarts}) : _dio = dio;
@@ -23,7 +61,7 @@ class NyaaClient {
   final Future<Map<int, int>> Function(String, int)? seasonStarts;
 
   final Dio _dio;
-  final _searches = Pool(3);
+  final _searches = _SearchQueue();
   final _numberings = Pool(4);
   late final _tracks = _Tracks(_dio, _searches);
   // Références identifiées sans ambiguïté pendant la lecture du calendrier.
@@ -36,8 +74,13 @@ class NyaaClient {
   final _recent =
       <(String?, String?, int?), ({DateTime until, List<_Release> items})>{};
 
-  Future<List<_Release>> _feed({String? uploader, String? query, int? page}) {
-    final key = (uploader, query, page);
+  Future<List<_Release>> _feed({
+    String? uploader,
+    String? query,
+    int? page,
+    bool interactive = true,
+  }) {
+    final key = (uploader, query?.toLowerCase(), page);
     final cached = _recent.remove(key);
     if (cached != null && cached.until.isAfter(DateTime.now())) {
       // Garder l'intégrale partagée pendant les recherches de versions
@@ -45,9 +88,14 @@ class NyaaClient {
       _recent[key] = cached;
       return Future.value(cached.items);
     }
+    if (interactive) _searches.promote(key);
     return _pending.putIfAbsent(key, () async {
       try {
-        final items = await _fetch(uploader, query, page);
+        final items = await _searches.run(
+          key,
+          interactive,
+          () => _fetch(uploader, query, page),
+        );
         if (items.isNotEmpty) {
           _recent.remove(key);
           _recent[key] = (
@@ -102,7 +150,7 @@ class NyaaClient {
     HomeSection calendar,
     Future<BroadcastNumbering?> Function(String) numbering,
   ) async {
-    final releases = await _feed(uploader: preferredGroup);
+    final releases = await _feed(uploader: preferredGroup, interactive: false);
     final now = DateTime.now().toUtc();
     final since = now.subtract(const Duration(days: 7));
     final recent = <(String, DateTime), _Release>{};
@@ -122,7 +170,11 @@ class NyaaClient {
       }
       if (old || recent.length == before || i == 6) break;
       try {
-        page = await _feed(uploader: preferredGroup, page: i + 1);
+        page = await _feed(
+          uploader: preferredGroup,
+          page: i + 1,
+          interactive: false,
+        );
       } on Exception {
         // Une page complémentaire en panne ne retire pas les preuves du RSS.
         break;
@@ -148,108 +200,106 @@ class NyaaClient {
   Future<Set<String>> available(
     List<AnimeCard> cards,
     Future<BroadcastNumbering?> Function(String) numbering,
-  ) async {
+  ) => availableProgressive(cards, numbering, onPartial: (_) async {});
+
+  /// Chaque notification ne contient que les nouvelles preuves. Comparer
+  /// chaque flux à toutes les fiches, même les homonymes déjà confirmés.
+  Future<Set<String>> availableProgressive(
+    List<AnimeCard> cards,
+    Future<BroadcastNumbering?> Function(String) numbering, {
+    required Future<void> Function(Set<String>) onPartial,
+    bool interactive = false,
+  }) async {
     final works = {for (final card in cards) card.id: _Work(card)}.values;
-    final releases = <String, _Release>{};
+    final confirmed = <String>{};
+    final seen = <String>{};
     final uncertain = <String, _Release>{};
-    void remember(_Release release) {
-      if (release.hasFrenchSubs) releases[release.hash] = release;
-      if (release.needsTracks) uncertain[release.hash] = release;
+    var notification = Future<void>.value();
+    Future<void> report(Set<String> ids) {
+      final added = ids.difference(confirmed);
+      if (added.isEmpty) return Future.value();
+      confirmed.addAll(added);
+      return notification = notification.then((_) => onPartial(added));
     }
+
+    var lookupLimit = 4;
+    Future<void> check(Iterable<_Release> releases) => _available(
+      works,
+      releases,
+      numbering,
+      _numberings,
+      seasonStarts,
+      confirmed,
+      report,
+      lookupLimit,
+    );
 
     Exception? failure;
     var succeeded = false;
+    Future<void> search(String query) async {
+      final List<_Release> items;
+      try {
+        items = await _feed(query: query, interactive: interactive);
+        succeeded = true;
+      } on Exception catch (error) {
+        failure = error;
+        return;
+      }
+      final fresh = <_Release>[];
+      for (final release in items) {
+        if (release.hasFrenchSubs && seen.add(release.hash)) fresh.add(release);
+        if (release.needsTracks) uncertain[release.hash] = release;
+      }
+      if (fresh.isNotEmpty) await check(fresh);
+    }
+
     final queries = {
       ..._queries(works),
       for (final work in works.where((w) => !w.movie).take(50))
         ..._archiveQueries(work.card.episodeCount, work.titles.values),
     }.take(16).toList();
-    await Future.wait(
-      queries.map(
-        (query) => _searches.withResource(() async {
-          try {
-            for (final release in await _feed(query: query)) {
-              remember(release);
-            }
-            succeeded = true;
-          } on Exception catch (error) {
-            failure = error;
-          }
-        }),
-      ),
-    );
+    await Future.wait(queries.map(search));
     if (!succeeded && failure != null) throw failure!;
-    final confirmed = await _available(
-      works,
-      releases.values,
-      numbering,
-      _numberings,
-      seasonStarts,
-    );
     // Quand une suite occupe tout le flux, chercher le début des parties
     // manquantes par leurs coordonnées de diffusion, puis revérifier le lot.
-    final missing = works.where((w) => !confirmed.contains(w.card.id)).toList();
+    final missing = works.where((w) => !confirmed.contains(w.card.id));
     if (missing.isEmpty) return confirmed;
-    final before = releases.length;
+    // Réserver deux coordonnées aux recherches de rattrapage, même si
+    // les premiers flux ont déjà épuisé le budget des alias principaux.
+    lookupLimit = 6;
     await Future.wait(
-      missing
-          .where((w) => !w.movie && w.roots.isNotEmpty)
-          .take(4)
-          .map(
-            (work) => _searches.withResource(() async {
-              final start = await work.lookup(numbering, 1);
-              if (start == null || start.season <= 1) return;
-              try {
-                final query = _seasonQuery(
-                  work.roots.values.reduce(
-                    (a, b) => a.length <= b.length ? a : b,
-                  ),
-                  start.season,
-                  start.episode,
-                );
-                for (final release in await _feed(query: query)) {
-                  remember(release);
-                }
-              } on Exception {
-                // Recherche complémentaire facultative.
-              }
-            }),
+      missing.where((w) => !w.movie && w.roots.isNotEmpty).take(4).map((
+        work,
+      ) async {
+        final start = await _numberings.withResource(
+          () => work.lookup(numbering, 1),
+        );
+        if (start == null || start.season <= 1) return;
+        await search(
+          _seasonQuery(
+            work.roots.values.reduce((a, b) => a.length <= b.length ? a : b),
+            start.season,
+            start.episode,
           ),
+        );
+      }),
     );
     // Les MULTI internationaux saturent vite les 75 entrées. Les chercher
     // séparément, uniquement pour les œuvres encore sans preuve française.
     final extra = _batches(missing, filter: 'multi|multisub|multisubs|batch');
     await Future.wait(
-      extra
-          .take((12 - queries.length).clamp(0, 2))
-          .map(
-            (query) => _searches.withResource(() async {
-              try {
-                for (final release in await _feed(query: query)) {
-                  remember(release);
-                }
-              } on Exception {
-                // Les preuves du flux français restent valables.
-              }
-            }),
-          ),
+      extra.take((12 - queries.length).clamp(0, 2)).map(search),
     );
-    final verified = await _tracks.verify(
+    await _tracks.verify(
       uncertain.values.where(
-        (r) => missing.any((w) => (w.movie || r.batch) && w.candidate(r)),
+        (r) =>
+            !seen.contains(r.hash) &&
+            missing.any((w) => (w.movie || r.batch) && w.candidate(r)),
       ),
+      interactive: interactive,
+      onVerified: (release) => check([release]),
     );
-    for (final hash in verified.keys) {
-      releases[hash] = uncertain[hash]!;
-    }
-    if (releases.length == before) return confirmed;
-    return _available(
-      works,
-      releases.values,
-      numbering,
-      _numberings,
-      seasonStarts,
-    );
+    return confirmed;
   }
 
   Future<List<String>> latest() async {
@@ -313,12 +363,12 @@ class NyaaClient {
               anime.seasonYear
         : anime.seasonYear;
     final aliases = [
-      anime.canonicalTitle,
       anime.titleEnglish,
+      anime.canonicalTitle,
       anime.titleRomaji,
       anime.titleFr,
       anime.titleNative,
-    ].nonNulls.toSet();
+    ].nonNulls.map(_baseTitle).toSet();
     // AniList publie aussi des fiches indépendantes pour les suites. Seul
     // un numéro explicite et non contradictoire permet de changer de saison.
     final broadcast = movie ? null : numbering;
@@ -339,7 +389,9 @@ class NyaaClient {
           numbers.single >= 1 &&
           (broadcast == null || numbers.single == broadcast.season)) {
         seasonNumber = numbers.single;
-        aliases.addAll(hints.map((m) => m.input.substring(0, m.start).trim()));
+        aliases.addAll(
+          hints.map((m) => _baseTitle(m.input.substring(0, m.start))),
+        );
       }
       if (broadcast != null && seasonNumber > 1) {
         final roots = aliases
@@ -398,13 +450,20 @@ class NyaaClient {
               _publishedUntil?.isAfter(DateTime.now()) == true
           ? _publishedSources[(anime.id, episode.episodeNumber)]
           : null;
-      for (final release in published ?? const <_Release>[]) {
+      // Les flux groupés peuvent être les seuls à avoir trouvé une version.
+      // Revalider son épisode avant de la mêler aux résultats ciblés.
+      final now = DateTime.now();
+      final cached = _recent.values
+          .where((e) => e.until.isAfter(now))
+          .expand((e) => e.items)
+          .where((r) => r.confirmedFor.contains(anime.id));
+      for (final release in [...cached, ...?published]) {
         if (release.matches(
           keys,
           seasonNumber,
           episodeNumber,
           absolute,
-          false,
+          movie,
           expectedYear,
         )) {
           found[release.hash] = release;
@@ -422,7 +481,8 @@ class NyaaClient {
             );
       final feeds = [
         if (movie) _feed(query: '$titles vostfr|subfrench'),
-        if (found.isEmpty)
+        if (published == null ||
+            !published.any((r) => found.containsKey(r.hash)))
           _feed(
             uploader: preferredGroup,
             query: query({...markers, '$season ', '${season}E01-'}),

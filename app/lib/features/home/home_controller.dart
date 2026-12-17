@@ -10,6 +10,7 @@ import '../../data/repositories/first_run_store.dart';
 import '../../data/sources/local_catalog.dart';
 import '../../data/sources/plugins.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/user_anime_state.dart';
@@ -70,7 +71,10 @@ final releaseUpdatesProvider = Provider<void>((ref) {
 final continueWatchingProvider = StreamProvider<List<ContinueWatchingItem>>((
   ref,
 ) {
-  return ref.watch(homeRepositoryProvider).watchContinueWatching();
+  return ref
+      .watch(homeRepositoryProvider)
+      .watchContinueWatching()
+      .map((rows) => distinctSeries(rows, (e) => e.animeId));
 });
 
 final nextEpisodesProvider =
@@ -293,26 +297,30 @@ final forYouProvider = Provider.autoDispose<HomeSection>((ref) {
   const empty = HomeSection(key: galleryDiscoveries, title: 'Pour toi');
   if (taste == null) return empty;
   if (provided != null) {
-    final seen = <String>{...taste.disliked};
+    final seen = taste.disliked.map(seriesKey).toSet();
     return HomeSection(
       key: empty.key,
       title: empty.title,
-      items: provided.items.where((c) => seen.add(c.id)).toList(),
+      items: provided.items.where((c) => seen.add(seriesKey(c.id))).toList(),
     );
   }
   final items = ref.watch(_availablePostersProvider);
   final featured = ref.watch(visibleGalleryProvider).map((c) => c.id).toSet();
   final watching = ref.watch(continueWatchingProvider).valueOrNull ?? const [];
-  final known = {...taste.loved, for (final item in watching) item.animeId};
+  final known = {
+    ...taste.loved,
+    for (final item in watching) item.animeId,
+  }.map(seriesKey).toSet();
   final preferred = {
     ...ref.read(heroTasteProvider.notifier).genresFor(taste.loved),
     for (final card in items)
-      if (known.contains(card.id)) ...genreKeys(card.genres),
+      if (known.contains(seriesKey(card.id))) ...genreKeys(card.genres),
   };
   final ranked =
       [
         for (final (i, card) in items.indexed)
-          if (!known.contains(card.id) && !featured.contains(card.id))
+          if (!known.contains(seriesKey(card.id)) &&
+              !featured.contains(card.id))
             (
               card: card,
               rank: i,
@@ -404,7 +412,7 @@ List<AnimeCard> rankHeroItems(
               !disliked.contains(card.id) &&
               card.displayTitle.trim().isNotEmpty &&
               card.coverImageUrl?.trim().isNotEmpty == true &&
-              seen.add(card.id),
+              seen.add(seriesKey(card.id)),
         )
         .toList();
   }
@@ -424,7 +432,7 @@ List<AnimeCard> rankHeroItems(
             (card.durationMinutes ?? 0) > 0 &&
             ratingLabel(card.averageScore) != null,
       )
-      .where((card) => seen.add(card.id))
+      .where((card) => seen.add(seriesKey(card.id)))
       .toList();
   // Ne pas faire passer une bannière AniList devant un fond natif UHD.
   return [

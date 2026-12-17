@@ -10,6 +10,7 @@ import '../../core/di/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/repositories/first_run_store.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../domain/title_search.dart';
 import '../../shared/widgets/brand_mark.dart';
 import '../../shared/widgets/media/smart_image.dart';

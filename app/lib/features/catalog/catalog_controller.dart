@@ -5,6 +5,7 @@ import '../../core/di/providers.dart';
 import '../../core/result.dart';
 import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/anime.dart';
+import '../../domain/series.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../domain/repositories/catalog_repository.dart';
@@ -43,6 +44,18 @@ final detailArtworkProvider = FutureProvider.autoDispose.family<void, String>((
 });
 
 typedef EpisodeWindow = ({Anime anime, int? season, int? episode});
+
+final seriesCardsProvider = Provider.autoDispose
+    .family<Map<String, AnimeCard>, String>((ref, id) {
+      final repo = ref.watch(catalogRepositoryProvider);
+      final part = seriesPart(id);
+      if (repo is! LocalCatalog || part == null) return {};
+      final cards = ref.watch(browseIndexProvider).asData?.value;
+      return {
+        for (final member in part.ids)
+          if (cards?[member] case final card?) member: card,
+      };
+    });
 
 final relatedProvider = FutureProvider.autoDispose
     .family<List<AnimeCard>, String>((ref, id) async {

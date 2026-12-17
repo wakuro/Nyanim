@@ -174,6 +174,39 @@ void main() {
   }
 
   testWidgets(
+    'sur téléphone en invité, le Planning réutilise le préchargement de l’accueil',
+    (t) async {
+      final catalog = _Catalog();
+      await shell(
+        t,
+        width: 390,
+        guest: true,
+        location: '/home',
+        catalog: catalog,
+      );
+      expect(catalog.reads, 1);
+      catalog.pending.complete(
+        Result.ok([
+          SimulcastEntry(
+            airsAt: DateTime.now(),
+            anime: const AnimeCard(
+              id: 'a',
+              canonicalTitle: 'Sortie du jour',
+              kind: 'tv',
+              status: 'releasing',
+            ),
+          ),
+        ]),
+      );
+      await t.pump();
+      router.go('/simulcast');
+      await t.pump();
+      expect(find.text('Sortie du jour', skipOffstage: false), findsOneWidget);
+      expect(catalog.reads, 1);
+    },
+  );
+
+  testWidgets(
     'prépare Simulcast après connexion et partage la requête avec la grille, même après réouverture',
     (t) async {
       final catalog = _Catalog();

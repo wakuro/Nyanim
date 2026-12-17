@@ -12,6 +12,7 @@ const simulcastPosterWidth = 92.0;
 void preloadSimulcastPosters(
   BuildContext context,
   List<SimulcastEntry> entries,
+  Set<String> requested,
 ) {
   final today = DateUtils.dateOnly(DateTime.now());
   final visible = entries.where((e) => e.day == today).toList()
@@ -27,8 +28,12 @@ void preloadSimulcastPosters(
       .clamp(1, 1600);
   final urls = visible.take(count).map((e) => e.anime.coverImageUrl).toSet();
   for (final value in urls) {
+    // Les lots successifs peuvent réordonner les affiches visibles. Garder
+    // le même budget de préchargement sur toute la durée de la coquille.
+    if (requested.length >= count) break;
     final url = ArtworkScope.url(context, value);
     if (url == null || url.isEmpty || url.startsWith('demo://')) continue;
+    if (!requested.add(url)) continue;
     unawaited(
       precacheImage(
         ResizeImage(

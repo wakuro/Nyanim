@@ -6,12 +6,15 @@ class _Tracks {
   _Tracks(this.dio, this.pool);
 
   final Dio dio;
-  final Pool pool;
-  final _cache = <String, ({DateTime until, Future<String?> tracks})>{};
+  final _SearchQueue pool;
+  final _pending = <String, Future<String?>>{};
+  final _cache = <String, ({DateTime until, String? kind})>{};
 
   Future<Map<String, String>> verify(
     Iterable<_Release> releases, {
     int limit = 6,
+    bool interactive = true,
+    Future<void> Function(_Release)? onVerified,
   }) async {
     final candidates = releases.toList()
       ..sort((a, b) => b.seeders.compareTo(a.seeders));
@@ -20,20 +23,35 @@ class _Tracks {
       candidates.take(limit).map((release) async {
         final hash = release.hash;
         final now = DateTime.now();
-        var entry = _cache[hash];
-        if (entry == null || entry.until.isBefore(now)) {
-          entry = (
-            until: now.add(const Duration(minutes: 15)),
-            tracks: pool.withResource(() => _read(release)),
-          );
-          _cache[hash] = entry;
-          if (_cache.length > 96) _cache.remove(_cache.keys.first);
-        }
+        final entry = _cache[hash];
+        if (interactive) pool.promote(hash);
+        final String? kind;
         try {
-          final kind = await entry.tracks;
-          if (kind != null) result[hash] = kind;
+          kind = entry != null && entry.until.isAfter(now)
+              ? entry.kind
+              : await _pending.putIfAbsent(hash, () async {
+                  try {
+                    final value = await pool.run(
+                      hash,
+                      interactive,
+                      () => _read(release),
+                    );
+                    _cache[hash] = (
+                      until: DateTime.now().add(const Duration(minutes: 15)),
+                      kind: value,
+                    );
+                    if (_cache.length > 96) _cache.remove(_cache.keys.first);
+                    return value;
+                  } finally {
+                    _pending.remove(hash);
+                  }
+                });
         } on Exception {
-          if (_cache[hash] == entry) _cache.remove(hash);
+          return;
+        }
+        if (kind != null) {
+          result[hash] = kind;
+          await onVerified?.call(release);
         }
       }),
     );

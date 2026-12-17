@@ -227,11 +227,13 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         ? null
         : ref.watch(browseIndexProvider).valueOrNull;
     final progress = ref.watch(viewingProvider).valueOrNull;
-    final cards = {
-      for (final c in section.items) c.id: c,
-      for (final id in _extra.keys)
-        if (index?[id] case final card?) id: card,
-    }.values.where((card) => progress?[card.id]?.hide(card) != true).toList();
+    final cards = seriesCards(
+      {
+        for (final c in section.items) c.id: c,
+        for (final id in _extra.keys)
+          if (index?[id] case final card?) id: card,
+      }.values.where((card) => progress?[card.id]?.hide(card) != true),
+    );
     final count = episodes?.length ?? cards.length;
     final scale = MediaQuery.textScalerOf(context);
     final gutter = MediaQuery.sizeOf(context).width < 720

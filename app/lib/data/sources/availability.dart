@@ -59,7 +59,7 @@ extension CatalogAvailability on LocalCatalog {
     for (final other in cards.values) {
       final key = other.id;
       final progress = history[key];
-      if (key == id ||
+      if (seriesKey(key) == seriesKey(id) ||
           other.status == 'not_yet_released' ||
           !key.startsWith('anilist:') ||
           !available.contains(key) ||
@@ -110,12 +110,34 @@ extension CatalogAvailability on LocalCatalog {
   Future<List<AnimeCard>> related(String id) async {
     if (store.db.isClosing) return [];
     final links = metadata.related(id);
-    if (links.isEmpty) return [];
+    final part = seriesPart(id);
+    if (links.isEmpty && part == null) return [];
     final saved = await confirmedIds();
     if ((await settings.getPreferences()).valueOrNull?.dataSaver == true) {
       return links.where((c) => saved.contains(c.id)).toList();
     }
-    return _verified(links);
+    if (part == null) return _verified(links);
+    final missing = part.ids
+        .where(
+          (key) =>
+              key != id &&
+              !saved.contains(key) &&
+              !links.any((c) => c.id == key),
+        )
+        .toList();
+    final extra = missing.isEmpty
+        ? null
+        : await _optional(() => metadata.seriesMembers(missing));
+    if (store.db.isClosing) return [];
+    return _verified(
+      [...links, ...?extra],
+      onPartial: (cards) async {
+        final seasons = cards.where((c) => part.ids.contains(c.id)).toList();
+        if (seasons.isNotEmpty && !store.db.isClosing) {
+          await cache.upsertCards(seasons, fromSearch: true);
+        }
+      },
+    );
   }
 
   Future<List<VostfrProof>> _proofs() async {
@@ -255,6 +277,8 @@ extension CatalogAvailability on LocalCatalog {
     Iterable<AnimeCard> candidates, {
     SourcePlugin? owner,
     Set<String> unimported = const {},
+    Future<void> Function(List<AnimeCard>)? onPartial,
+    bool interactive = false,
   }) async {
     final cards = {
       for (final c in candidates)
@@ -276,6 +300,10 @@ extension CatalogAvailability on LocalCatalog {
     final plugins = (await store.all()).where((p) => p.active).toList();
     final known = await confirmedIds();
     final missing = cards.values.where((c) => !known.contains(c.id)).toList();
+    if (onPartial != null && known.isNotEmpty && !store.db.isClosing) {
+      final ready = cards.values.where((c) => known.contains(c.id)).toList();
+      if (ready.isNotEmpty) await onPartial(ready);
+    }
     if (missing.isEmpty) return cards.values.toList();
     if (plugins.any((p) => p.isNyaa)) {
       final public = cards.values
@@ -287,41 +315,68 @@ extension CatalogAvailability on LocalCatalog {
       final unchecked = public.where((c) => !known.contains(c.id)).toList();
       if (unchecked.isNotEmpty) {
         // Garder les homonymes déjà confirmés dans la comparaison locale.
-        final found = await _optional(
-          () => nyaa.available([
-            ...unchecked,
-            ...public.where((c) => known.contains(c.id)),
-          ], metadata.numbering),
-        );
-        if (found != null) {
+        final targets = [
+          ...unchecked,
+          ...public.where((c) => known.contains(c.id)),
+        ];
+        Future<void> record(Set<String> found) async {
+          if (found.isEmpty || store.db.isClosing) return;
+          final added = unchecked
+              .where((c) => found.contains(c.id) && !known.contains(c.id))
+              .toList();
+          if (added.isEmpty) return;
           final now = DateTime.now().toUtc();
           await _record([
-            for (final c in unchecked)
-              if (found.contains(c.id))
-                VostfrProof(
-                  source: 'nyaa',
-                  animeId: c.id,
-                  episodeId: '',
-                  checkedAt: now,
-                ),
+            for (final c in added)
+              VostfrProof(
+                source: 'nyaa',
+                animeId: c.id,
+                episodeId: '',
+                checkedAt: now,
+              ),
           ]);
-          known.addAll(found);
+          known.addAll(added.map((c) => c.id));
+          if (onPartial != null &&
+              !store.db.isClosing &&
+              (await store.all()).any((p) => p.isNyaa && p.active)) {
+            await onPartial(added);
+          }
         }
+
+        final found = await _optional(
+          () => onPartial == null
+              ? nyaa.available(targets, metadata.numbering)
+              : nyaa.availableProgressive(
+                  targets,
+                  metadata.numbering,
+                  interactive: interactive,
+                  onPartial: record,
+                ),
+        );
+        if (found != null) await record(found);
       }
     }
+    if (store.db.isClosing) return [];
     await Future.wait([
       for (final plugin in plugins)
         if (!plugin.isNyaa &&
             (owner == null || _sourceKey(plugin) == _sourceKey(owner)))
           for (final card in missing)
             if (!known.contains(card.id) && !unimported.contains(card.id))
-              _optional(
-                () => _once(
+              _optional(() async {
+                await _once(
                   _sourceKey(plugin),
                   card.id,
                   () => _confirmApi(plugin, card),
-                ),
-              ),
+                );
+                if (onPartial != null &&
+                    !store.db.isClosing &&
+                    !known.contains(card.id) &&
+                    (await confirmedIds()).contains(card.id) &&
+                    known.add(card.id)) {
+                  await onPartial([card]);
+                }
+              }),
     ]);
     final ids = await confirmedIds();
     return cards.values.where((c) => ids.contains(c.id)).toList();
@@ -548,6 +603,9 @@ extension CatalogAvailability on LocalCatalog {
       }),
     );
     final valid = (await _proofs()).map((p) => p.episodeId).toSet();
-    return next.where((e) => valid.contains(e.episodeId)).toList();
+    return distinctSeries(
+      next.where((e) => valid.contains(e.episodeId)),
+      (e) => e.animeId,
+    );
   }
 }

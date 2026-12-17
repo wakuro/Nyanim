@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/di/providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/sources/local_catalog.dart';
 import '../../domain/entities/anime.dart';
 import '../../shared/widgets/clay/clay_button.dart';
 import '../../shared/widgets/clay/clay_chip.dart';
@@ -192,7 +193,7 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
     final local = index.asData?.value ?? const <String, AnimeCard>{};
     final titles = ref.watch(titleIndexProvider);
     final cards = catalog?.asData?.value ?? const <AnimeCard>[];
-    final hits = _query.length < 2
+    final hits = _query.isEmpty
         ? const <SearchHit>[]
         : TitleSearch(_query).results(
             cards.isEmpty
@@ -376,7 +377,7 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
     final query = _query;
     final style = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: context.palette.textMid);
-    final loading = results == null || results.isLoading;
+    final loading = query.length >= 2 && (results == null || results.isLoading);
     final serverFailed = results?.hasError == true && !loading;
     final cacheFailed = cache.hasError && !cache.isLoading;
     void retry() {
@@ -388,13 +389,15 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
       }
     }
 
-    if (hits.isEmpty && (loading || cache.isLoading)) {
+    if (hits.isEmpty && (query.length < 2 || loading || cache.isLoading)) {
       return SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.all(Space.sm),
           child: Text(
-            query.length < 2
-                ? 'Saisissez au moins deux caractères.'
+            query.isEmpty
+                ? 'Saisissez un titre.'
+                : query.length < 2
+                ? 'Ajoutez un caractère pour rechercher en ligne.'
                 : 'Recherche en cours…',
             style: style,
           ),
@@ -509,19 +512,40 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
       pending.mediaType == hit.mediaType;
 }
 
-// Lier la durée de vie au conteneur du compte. Les échecs restent réessayables.
+// Chaque saisie peut conserver les deux réponses pendant 30 secondes.
+// Borner aussi leur nombre en cas de saisies successives très rapides.
+final _recentSearches = Provider.autoDispose((ref) => <KeepAliveLink>{});
+
 void _retainSearch(Ref ref) {
   ref.watch(searchRevisionProvider);
+  final recent = ref.watch(_recentSearches);
   final link = ref.keepAlive();
-  final expiry = Timer(const Duration(seconds: 30), link.close);
-  ref.onDispose(expiry.cancel);
+  recent.add(link);
+  if (recent.length > 32) {
+    final oldest = recent.first;
+    recent.remove(oldest);
+    oldest.close();
+  }
+  final expiry = Timer(const Duration(seconds: 30), () {
+    if (recent.remove(link)) link.close();
+  });
+  ref.onDispose(() {
+    recent.remove(link);
+    expiry.cancel();
+  });
 }
 
-final _catalogResultsProvider = FutureProvider.autoDispose
-    .family<List<AnimeCard>, String>((ref, q) async {
+final _catalogResultsProvider = StreamProvider.autoDispose
+    .family<List<AnimeCard>, String>((ref, q) {
       _retainSearch(ref);
-      final result = await ref.watch(catalogRepositoryProvider).search(q);
-      return result.when(ok: (cards) => cards, err: (e) => throw e);
+      final repo = ref.watch(catalogRepositoryProvider);
+      if (repo is LocalCatalog) return repo.watchSearchCards(q);
+      return repo
+          .search(q)
+          .asStream()
+          .map(
+            (result) => result.when(ok: (cards) => cards, err: (e) => throw e),
+          );
     });
 
 final searchResultsProvider = FutureProvider.autoDispose

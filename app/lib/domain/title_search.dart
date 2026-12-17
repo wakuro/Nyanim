@@ -1,4 +1,5 @@
 import 'entities/anime.dart';
+import 'series.dart';
 
 enum SearchKind { all, series, movies }
 
@@ -53,12 +54,25 @@ bool _oneEdit(String a, String b) {
           a.substring(i + 2) == b.substring(i + 2));
 }
 
-/// Limité à la session. Les titres sont les clés : une correction est
-/// prise en compte même si l'identifiant de la fiche n'a pas changé.
-class TitleIndex {
-  final _words = <String, String>{};
+class _Title {
+  _Title(String text) : words = _normalize(text);
 
-  String normalize(String title) => _words[title] ?? _normalize(title);
+  final String words;
+  late final compact = words.replaceAll(' ', '');
+  late final tokens = words.split(' ');
+}
+
+/// Limité à la session. La clé inclut le texte pour tenir compte des
+/// corrections sans attendre la prochaine préparation en arrière-plan.
+class TitleIndex {
+  final _titles = <String, _Title>{};
+
+  _Title _lookup(String text) {
+    final known = _titles[text];
+    if (known != null) return known;
+    if (_titles.length >= 32768) _titles.remove(_titles.keys.first);
+    return _titles[text] = _Title(text);
+  }
 
   void prepare(Iterable<AnimeCard> cards) {
     for (final card in cards) {
@@ -69,7 +83,9 @@ class TitleIndex {
         card.titleEnglish,
         card.titleNative,
       ].nonNulls) {
-        _words.putIfAbsent(title, () => _normalize(title));
+        _lookup(title)
+          ..compact
+          ..tokens;
       }
     }
   }
@@ -93,18 +109,25 @@ class TitleSearch {
   static List<String> words(String query) =>
       _normalize(query).split(' ').where((s) => s.length >= 3).toSet().toList();
 
-  _Rank _rank(String words) {
-    final compact = words.replaceAll(' ', '');
+  _Rank _rank(_Title title) {
+    final compact = title.compact;
     if (_term.isEmpty) return _Rank.server;
     if (compact == _term) return _Rank.exact;
     if (compact.startsWith(_term)) return _Rank.prefix;
     if (compact.contains(_term)) return _Rank.contains;
     if (_term.length >= 4 &&
         (_oneEdit(_term, compact) ||
-            words.split(' ').any((word) => _oneEdit(_term, word)))) {
+            title.tokens.length > 1 && _matchesWord(title.tokens))) {
       return _Rank.typo;
     }
     return _Rank.server;
+  }
+
+  bool _matchesWord(List<String> words) {
+    for (final word in words) {
+      if (_oneEdit(_term, word)) return true;
+    }
+    return false;
   }
 
   bool matches(AnimeCard card) => [
@@ -113,7 +136,7 @@ class TitleSearch {
     card.titleRomaji,
     card.titleEnglish,
     card.titleNative,
-  ].nonNulls.any((title) => _rank(_normalize(title)) != _Rank.server);
+  ].nonNulls.any((title) => _rank(_Title(title)) != _Rank.server);
 
   List<SearchHit> results(
     Map<String, AnimeCard> cache,
@@ -122,15 +145,16 @@ class TitleSearch {
     Set<String> catalogMatches = const {},
     TitleIndex? index,
   }) {
-    final normalize = index?.normalize ?? _normalize;
+    final normalize = index?._lookup ?? _Title.new;
     final buckets = [for (final _ in _Rank.values) <SearchHit>[]];
     final ids = <String>{};
     final tmdb = <(String, int)>{};
     String compartment(AnimeCard card) =>
         card.mediaType ?? (card.isMovie ? 'movie' : 'tv');
     final known = {
-      for (final card in cache.values)
-        if (card.tmdbId != null) (compartment(card), card.tmdbId!): card,
+      if (remote.any((h) => !h.isCatalogued))
+        for (final card in cache.values)
+          if (card.tmdbId != null) (compartment(card), card.tmdbId!): card,
     };
 
     void add(AnimeCard? card, SearchHit? hit) {
@@ -174,7 +198,7 @@ class TitleSearch {
       }.nonNulls) {
         if (other == title) continue;
         final words = normalize(other);
-        if (words.isEmpty || words == primary) continue;
+        if (words.words.isEmpty || words.words == primary.words) continue;
         final score = _rank(words);
         if (alias == null || score.index < aliasRank.index) {
           alias = other;
@@ -213,9 +237,24 @@ class TitleSearch {
     for (final hit in remote.where((h) => !h.isCatalogued)) {
       add(known[(hit.mediaType, hit.tmdbId)], hit);
     }
+    bool matchesTitle(String? text) =>
+        text != null && _rank(normalize(text)) != _Rank.server;
+
+    // Le chemin fréquent ne construit ni ensemble d'alias ni SearchHit
+    // pour les fiches sans rapport avec la saisie.
     for (final card in cache.values) {
-      add(card, null);
+      if (catalogMatches.contains(card.id) ||
+          matchesTitle(card.canonicalTitle) ||
+          matchesTitle(card.titleFr) ||
+          matchesTitle(card.titleRomaji) ||
+          matchesTitle(card.titleEnglish) ||
+          matchesTitle(card.titleNative)) {
+        add(card, null);
+      }
     }
-    return buckets.expand((bucket) => bucket).take(24).toList();
+    return distinctSeries(
+      buckets.expand((bucket) => bucket),
+      (hit) => hit.animeId ?? hit.toCard().id,
+    ).take(24).toList();
   }
 }

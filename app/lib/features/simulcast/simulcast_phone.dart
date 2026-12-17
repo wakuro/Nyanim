@@ -5,12 +5,14 @@ class _PhonePlanning extends StatelessWidget {
     required this.byDay,
     required this.today,
     required this.active,
+    required this.loading,
     required this.onSelect,
     required this.onRetry,
   });
   final Map<DateTime, List<SimulcastEntry>> byDay;
   final DateTime today;
   final DateTime active;
+  final bool loading;
   final ValueChanged<DateTime> onSelect;
   final VoidCallback? onRetry;
 
@@ -31,6 +33,7 @@ class _PhonePlanning extends StatelessWidget {
     String title(DateTime d) => '${_dayLabel(d)} ${d.day}';
     String count(DateTime d) {
       final n = byDay[d]!.length;
+      if (loading && n == 0) return '…';
       return '$n sortie${n > 1 ? 's' : ''}';
     }
 
@@ -74,11 +77,9 @@ class _PhonePlanning extends StatelessWidget {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: Space.lg),
-                child: _PlanningMessage(
-                  message: active == today
-                      ? "Rien ne sort aujourd'hui."
-                      : 'Rien ne sort ce jour-là.',
-                  icon: Icons.nights_stay_outlined,
+                child: _PlanningMessage.emptyDay(
+                  loading: loading,
+                  isToday: active == today,
                 ),
               ),
             )
