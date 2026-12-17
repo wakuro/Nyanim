@@ -8,7 +8,7 @@ List<AnimeCard> rankSimilarFilms(
   List<AnimeCard> exclusions,
   HeroTaste taste,
 ) {
-  final reference = _genres(film.genres);
+  final reference = genreKeys(film.genres);
   if (!isMovieKind(film.kind) || reference.isEmpty) return [];
 
   // Regrouper les alias avant de classer : le film préféré ou rejeté peut
@@ -59,7 +59,7 @@ List<AnimeCard> rankSimilarFilms(
         card.status == 'cancelled') {
       continue;
     }
-    final genres = _genres(card.genres);
+    final genres = genreKeys(card.genres);
     final common = reference.intersection(genres).length;
     if (common == 0) continue;
     ranked.add((
@@ -91,25 +91,3 @@ List<AnimeCard> rankSimilarFilms(
   }
   return result;
 }
-
-// Les instances personnelles peuvent renvoyer en français les genres AniList.
-const _frenchGenres = {
-  'aventure': 'adventure',
-  'comédie': 'comedy',
-  'drame': 'drama',
-  'fantastique': 'fantasy',
-  'horreur': 'horror',
-  'musique': 'music',
-  'mystère': 'mystery',
-  'psychologique': 'psychological',
-  'science-fiction': 'sci-fi',
-  'tranche de vie': 'slice of life',
-  'sport': 'sports',
-  'surnaturel': 'supernatural',
-};
-
-Set<String> _genres(List<String> genres) => genres
-    .map((g) => g.trim().toLowerCase())
-    .map((g) => _frenchGenres[g] ?? g)
-    .where((g) => g.isNotEmpty && g != 'animation')
-    .toSet();

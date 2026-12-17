@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../shared/widgets/app_shell.dart';
 import '../../../shared/widgets/media/media_rail.dart';
 
 /// Sur une petite fenêtre, le titre et sa légende précèdent le rail sur
@@ -44,7 +45,24 @@ class HomeRail extends StatelessWidget {
         itemBuilder: itemBuilder,
       );
     }
-    final gutter = width < 720 ? Space.md : Space.gutter;
+    final phone = AppShell.isPhone(context);
+    final gutter = phone
+        ? 20.0
+        : width < 720
+        ? Space.md
+        : Space.gutter;
+    final heading = Semantics(
+      header: true,
+      child: Text(
+        title,
+        style: phone
+            ? text.headlineSmall?.copyWith(
+                letterSpacing: -.65,
+                fontWeight: FontWeight.w700,
+              )
+            : text.headlineSmall,
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -53,17 +71,16 @@ class HomeRail extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Semantics(
-                      header: true,
-                      child: Text(title, style: text.headlineSmall),
-                    ),
-                  ),
-                  if (trailing != null) trailing!,
-                ],
-              ),
+              if (phone && scale.scale(16) > 22) ...[
+                heading,
+                ?trailing,
+              ] else
+                Row(
+                  children: [
+                    Expanded(child: heading),
+                    ?trailing,
+                  ],
+                ),
               if (subtitle != null) ...[
                 const SizedBox(height: Space.xxs),
                 Text(subtitle!, style: text.bodySmall),
@@ -71,14 +88,15 @@ class HomeRail extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: Space.md),
+        SizedBox(height: phone ? Space.xxs : Space.md),
         SizedBox(
           height: itemHeight,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.symmetric(horizontal: gutter),
             itemCount: itemCount,
-            separatorBuilder: (_, __) => const SizedBox(width: Space.md),
+            separatorBuilder: (_, __) =>
+                SizedBox(width: phone ? Space.sm : Space.md),
             itemBuilder: (context, index) => SizedBox(
               width: itemWidthAt?.call(index) ?? itemWidth,
               child: itemBuilder(context, index),

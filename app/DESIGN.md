@@ -174,7 +174,13 @@ bouton principal ne fonctionne que s'il est rare.
 
 ## Règles d'écran
 
-**Carrousel géant** — se peint sur le **bandeau** (`banner_image_url`),
+**Galerie sur téléphone** — centrer une affiche 2:3 entière entre deux
+affiches inclinées. Placer le titre et les actions sous l’image, à droite en
+paysage. Le balayage et l’appui sur une voisine changent la sélection ; un
+appui au centre ouvre la fiche. Une œuvre sans affiche reste dans les rangées.
+La navigation du bas donne accès à Accueil, Explorer, Planning et Bibliothèque.
+
+**Carrousel sur tablette et ordinateur** — se peint sur le **bandeau** (`banner_image_url`),
 jamais sur l'affiche. Une image 2:3 étirée en pleine largeur se repère
 immédiatement. Sans bandeau, on floute l'affiche pour le décor et on montre
 l'affiche à sa vraie proportion dans le cartouche de droite. La rotation

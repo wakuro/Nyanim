@@ -47,6 +47,10 @@ Au premier lancement, le profil invité est prêt. Nyaa.si et le moteur de lectu
 
 ## Autres plateformes et documentation
 
+<img src="docs/images/galerie-mobile.jpg" width="290" alt="Accueil de Nyanim sur téléphone : galerie d’affiches avec Frieren au centre et navigation en bas">
+
+Sur téléphone, balaie les affiches ou touche celle d’à côté pour la centrer. Touche l’affiche centrale pour ouvrir la fiche. Un appui long sur **Ma liste** permet de changer le statut ou d’ajouter un favori. Les onglets **Accueil**, **Explorer**, **Planning** et **Bibliothèque** restent en bas de l’écran.
+
 Le client Windows prend aussi en charge la lecture locale. Sur Android et iOS, la lecture passe actuellement par une API personnelle compatible. Tu peux en ajouter plusieurs dans les réglages.
 
 - [Compiler le client Flutter et lancer les tests](app/README.md#mise-en-route)

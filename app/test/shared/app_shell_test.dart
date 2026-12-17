@@ -11,6 +11,7 @@ import 'package:anima/domain/entities/user.dart';
 import 'package:anima/domain/repositories/settings_repository.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/features/search/browse_index.dart';
+import 'package:anima/features/catalog/menus/anime_menu.dart';
 import 'package:anima/features/settings/playback_settings_dialog.dart';
 import 'package:anima/features/simulcast/simulcast_screen.dart';
 import 'package:anima/features/sync/sync_scheduler.dart';
@@ -135,6 +136,7 @@ void main() {
           catalogRepositoryProvider.overrideWithValue(catalog ?? _Catalog()),
           syncSchedulerProvider.overrideWithValue(scheduler),
           syncStatusProvider.overrideWith((_) => sync.stream),
+          menuStatesProvider.overrideWith((_) => Stream.value({})),
           ...overrides,
         ],
         child: MaterialApp.router(
@@ -428,7 +430,9 @@ void main() {
       );
       expect(find.text('Ma bibliothèque'), findsNothing);
       expect(find.byTooltip('Navigation : Ma bibliothèque'), findsOneWidget);
-      expect(find.byIcon(Icons.local_library_outlined), findsOneWidget);
+      await tester.tap(find.byTooltip('Profil local'));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, '/profile');
     },
   );
 
@@ -441,6 +445,21 @@ void main() {
       find.bySemanticsLabel('Navigation : Ma bibliothèque'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('à 200 % les onglets gardent un espace entre les libellés', (
+    tester,
+  ) async {
+    await shell(tester, width: 320, scale: 2, guest: true);
+    final labels = ['Accueil', 'Explorer', 'Planning', 'Bibliothèque'];
+    for (var i = 1; i < labels.length; i++) {
+      expect(
+        tester.getTopLeft(find.text(labels[i])).dx -
+            tester.getTopRight(find.text(labels[i - 1])).dx,
+        greaterThanOrEqualTo(8),
+      );
+    }
+    expect(tester.getSize(find.text('Nyanim')).height, lessThanOrEqualTo(38));
   });
 
   testWidgets('le bureau garde la marque et le nom', (tester) async {

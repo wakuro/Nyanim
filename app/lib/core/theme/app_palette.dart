@@ -183,6 +183,29 @@ class AppPalette extends ThemeExtension<AppPalette> {
 
   bool get isDark => brightness == Brightness.dark;
 
+  /// La teinte plus lumineuse des petites commandes de la galerie.
+  Color get galleryAccent => !isDark
+      ? brandDeep
+      : seed == kSeed
+      ? const Color(0xffffc5dc)
+      : accentSoft;
+
+  RadialGradient get galleryLight => RadialGradient(
+    center: const Alignment(0, -.56),
+    radius: .72,
+    transform: const _GalleryEllipse(),
+    colors: [
+      Color.lerp(
+        canvas,
+        isDark ? Color.lerp(brand, textMid, .12) : surfaceHigh,
+        .8,
+      )!,
+      Color.lerp(canvas, isDark ? brand : surfaceHigh, .28)!,
+      canvas,
+    ],
+    stops: const [0, .56, 1],
+  );
+
   Color swarm(String health) => switch (health) {
     'excellent' => swarmExcellent,
     'good' => swarmGood,
@@ -218,6 +241,24 @@ class AppPalette extends ThemeExtension<AppPalette> {
   AppPalette lerp(ThemeExtension<AppPalette>? other, double t) {
     if (other is! AppPalette) return this;
     return t < 0.5 ? this : other;
+  }
+}
+
+class _GalleryEllipse extends GradientTransform {
+  const _GalleryEllipse();
+
+  @override
+  Matrix4 transform(Rect bounds, {TextDirection? textDirection}) {
+    final center = const Alignment(0, -.56).withinRect(bounds);
+    return Matrix4.identity()
+      ..translateByDouble(center.dx, center.dy, 0, 1)
+      ..scaleByDouble(
+        bounds.width / bounds.shortestSide,
+        bounds.height / bounds.shortestSide,
+        1,
+        1,
+      )
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
   }
 }
 

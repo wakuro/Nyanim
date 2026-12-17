@@ -61,6 +61,7 @@ class _HomePoster extends ConsumerWidget {
         ? null
         : () => ref.read(markEpisodeWatchedProvider)(latest);
     final poster = PosterCard(
+      compact: AppShell.isPhone(context) && !observe,
       key: ValueKey((id, number)),
       card: card,
       badge: number == null ? null : 'ÉP. $number',
@@ -91,6 +92,15 @@ class _SeeAll extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TextButton(
+    style: AppShell.isPhone(context)
+        ? TextButton.styleFrom(
+            foregroundColor: context.palette.galleryAccent,
+            textStyle: Theme.of(context).textTheme.labelMedium,
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.only(left: 8),
+            visualDensity: VisualDensity.standard,
+          )
+        : null,
     onPressed: () => context.push(
       '/home/category/${Uri.encodeComponent(section.key)}',
       extra: section,
@@ -183,11 +193,12 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   @override
   Widget build(BuildContext context) {
     final sections = ref.watch(homeSectionsProvider).valueOrNull;
-    final section =
-        sections?.where((s) => s.key == keyName).firstOrNull ??
-        (sections == null
-            ? widget.initial
-            : HomeSection(key: keyName, title: widget.initial.title));
+    final section = keyName == galleryDiscoveries
+        ? ref.watch(forYouProvider)
+        : sections?.where((s) => s.key == keyName).firstOrNull ??
+              (sections == null
+                  ? widget.initial
+                  : HomeSection(key: keyName, title: widget.initial.title));
     ref.listen(searchRevisionProvider, (_, _) {
       setState(() {
         _extra.clear();

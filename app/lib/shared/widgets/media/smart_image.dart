@@ -28,6 +28,7 @@ class SmartImage extends StatelessWidget {
     this.alignment = Alignment.center,
     this.fallbackIcon = Icons.movie_outlined,
     this.onRetry,
+    this.onError,
     this.largeurDecodage,
     this.backdrop = false,
   });
@@ -45,6 +46,7 @@ class SmartImage extends StatelessWidget {
   /// La vignette parente peut relancer une image qui a échoué, sans
   /// recharger les autres affiches déjà visibles.
   final VoidCallback? onRetry;
+  final ValueChanged<String>? onError;
 
   /// Largeur de décodage imposée, en **points**, quand la contrainte reçue
   /// n'est pas fiable.
@@ -128,6 +130,13 @@ class SmartImage extends StatelessWidget {
 
         return CachedNetworkImage(
           imageUrl: target,
+          errorListener: onError == null
+              ? null
+              : (_) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (context.mounted) onError!(url);
+                  });
+                },
           fit: fit,
           alignment: alignment,
           fadeInDuration: MediaQuery.disableAnimationsOf(context)

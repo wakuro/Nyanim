@@ -52,7 +52,7 @@ ContinueWatchingRail _episodeRail(
   onMarkWatched: (item) => ref.read(markEpisodeWatchedProvider)(item),
 );
 
-/// Page d'accueil bureau.
+/// Page d'accueil.
 ///
 /// Ordre de lecture délibéré : le carrousel géant capte, « Continuer à
 /// regarder » sert l'usage réel (neuf ouvertures sur dix visent un épisode
@@ -68,11 +68,20 @@ class HomeScreen extends ConsumerWidget {
     final refresh = ref.watch(homeRefreshProvider);
     final cached = ref.watch(homeSectionsProvider);
     final watching = ref.watch(continueWatchingProvider);
-    final sections = _ordered(cached.valueOrNull ?? const []);
+    final ordered = _ordered(cached.valueOrNull ?? const []);
     final nextItems =
         ref.watch(nextEpisodesProvider).valueOrNull ??
         const <ContinueWatchingItem>[];
-    final hero = ref.watch(heroItemsProvider);
+    final phone = AppShell.isPhone(context);
+    final sections = phone && ordered.isNotEmpty
+        ? [
+            ref.watch(forYouProvider),
+            ...ordered.where((s) => s.key != 'for_you'),
+          ]
+        : ordered;
+    final hero = phone
+        ? ref.watch(visibleGalleryProvider)
+        : ref.watch(heroItemsProvider);
     final continueItems = watching.valueOrNull ?? const [];
     final progress = ref.watch(viewingProvider).valueOrNull;
     for (final item in [...continueItems.take(20), ...nextItems.take(20)]) {
@@ -124,6 +133,7 @@ class HomeScreen extends ConsumerWidget {
     }
 
     void retry() {
+      if (phone) ref.invalidate(galleryFailuresProvider);
       if (cached.hasError) ref.invalidate(homeSectionsProvider);
       if (watching.hasError) ref.invalidate(continueWatchingProvider);
       ref.invalidate(homeRefreshProvider);
@@ -140,7 +150,7 @@ class HomeScreen extends ConsumerWidget {
     }
 
     return ColoredBox(
-      color: context.palette.canvas,
+      color: phone ? Colors.transparent : context.palette.canvas,
       child: CustomScrollView(
         slivers: [
           if (hero.isNotEmpty)
@@ -149,6 +159,12 @@ class HomeScreen extends ConsumerWidget {
                 valueListenable: ref.watch(appearanceControllerProvider),
                 builder: (context, appearance, _) => HeroCarousel(
                   items: hero,
+                  onSelected: phone
+                      ? ref.read(visibleGalleryProvider.notifier).select
+                      : null,
+                  onPosterError: (url) => ref
+                      .read(galleryFailuresProvider.notifier)
+                      .update((failed) => {...failed, url}),
                   interval: appearance.autoRotate ? appearance.interval : null,
                   onOpen: (card) =>
                       context.push('/catalog/${card.id}', extra: card),
@@ -157,8 +173,10 @@ class HomeScreen extends ConsumerWidget {
               ),
             )
           else
-            const SliverToBoxAdapter(
-              child: SizedBox(height: AppShell.topInset),
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: phone ? AppShell.phoneBarHeight : AppShell.topInset,
+              ),
             ),
 
           if (refresh.hasError && !refresh.isLoading)
@@ -194,7 +212,9 @@ class HomeScreen extends ConsumerWidget {
 
           for (final upNext in [false, true])
             if ((upNext ? nextItems : continueItems).isNotEmpty) ...[
-              const SliverToBoxAdapter(child: SizedBox(height: Space.xl)),
+              SliverToBoxAdapter(
+                child: SizedBox(height: phone ? Space.sm : Space.xl),
+              ),
               SliverToBoxAdapter(
                 child: _episodeRail(
                   context,
@@ -213,7 +233,9 @@ class HomeScreen extends ConsumerWidget {
 
           for (final section in sections)
             if (section.items.isNotEmpty) ...[
-              const SliverToBoxAdapter(child: SizedBox(height: Space.xxl)),
+              SliverToBoxAdapter(
+                child: SizedBox(height: phone ? Space.sm : Space.xxl),
+              ),
               SliverToBoxAdapter(child: _SectionRail(section: section)),
             ],
 
@@ -249,6 +271,10 @@ class _SectionRail extends ConsumerWidget {
     // d'œil, là où une simple rangée d'affiches identiques à toutes les
     // autres la faisait disparaître dans le reste de la page.
     final ranked = section.key == 'top_month';
+    final phone = AppShell.isPhone(context);
+    final width = phone && !ranked
+        ? ((MediaQuery.sizeOf(context).width - 48) / 3).clamp(100.0, 148.0)
+        : RankedPoster.posterWidth;
     final items = ranked
         ? section.items.take(RankedPoster.count).toList()
         : section.items.take(20).toList();
@@ -256,16 +282,18 @@ class _SectionRail extends ConsumerWidget {
     return HomeRail(
       title: section.title,
       trailing: _SeeAll(section: section),
-      subtitle: _subtitleFor(section.key),
+      subtitle: phone && section.key != 'latest_episodes'
+          ? null
+          : _subtitleFor(section.key),
       itemCount: items.length,
       itemWidth: ranked
           ? RankedPoster.itemWidthFor(context, RankedPoster.count)
-          : RankedPoster.posterWidth,
+          : width,
       itemWidthAt: ranked
           ? (i) => RankedPoster.itemWidthFor(context, i + 1)
           : null,
       itemHeight:
-          RankedPoster.posterHeight +
+          width / MediaRatio.poster +
           MediaQuery.textScalerOf(context).scale(72),
       itemBuilder: (context, i) {
         final avecMenu = _HomePoster(section: section, initial: items[i]);

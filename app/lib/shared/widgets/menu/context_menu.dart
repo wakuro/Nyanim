@@ -23,6 +23,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../app_shell.dart';
 import '../clay/clay_surface.dart';
 
 /// Une entrée de menu. Séparateur, intitulé de section ou commande.
@@ -310,30 +311,37 @@ class _ContextMenuLayerState extends State<_ContextMenuLayer> {
         if (_ouverts.isNotEmpty)
           const SingleActivator(LogicalKeyboardKey.arrowLeft): _remonter,
       },
-      child: Stack(
-        children: [
-          // La barrière : un clic n'importe où referme. `Positioned.fill`
-          // et non un `GestureDetector` sur toute la page — le menu doit
-          // rester cliquable, lui.
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => Navigator.of(context).maybePop(),
-              onSecondaryTap: () => Navigator.of(context).maybePop(),
+      child: SafeArea(
+        child: Stack(
+          children: [
+            // La barrière : un clic n'importe où referme. `Positioned.fill`
+            // et non un `GestureDetector` sur toute la page — le menu doit
+            // rester cliquable, lui.
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => Navigator.of(context).maybePop(),
+                onSecondaryTap: () => Navigator.of(context).maybePop(),
+              ),
             ),
-          ),
-          for (var niveau = 0; niveau <= _ouverts.length; niveau++)
-            _panneau(niveau),
-        ],
+            for (var niveau = 0; niveau <= _ouverts.length; niveau++)
+              _panneau(niveau),
+          ],
+        ),
       ),
     );
   }
 
   Widget _panneau(int niveau) {
     final parent = niveau == 0 ? null : _ouverts[niveau - 1];
+    final insets = MediaQuery.paddingOf(context);
+    final origin = Offset(insets.left, insets.top);
     return CustomSingleChildLayout(
       key: ObjectKey(parent?.parent),
-      delegate: _Placement(widget.anchor, parent?.ancre),
+      delegate: _Placement(
+        widget.anchor - origin,
+        parent?.ancre.shift(-origin),
+      ),
       child: FocusScope(
         autofocus: true,
         child: _Panel(
@@ -521,7 +529,11 @@ class _RowState extends State<_Row> {
             duration: MediaQuery.disableAnimationsOf(context)
                 ? Duration.zero
                 : Motion.fast,
-            constraints: const BoxConstraints(minHeight: _itemHeight),
+            constraints: BoxConstraints(
+              minHeight: AppShell.isPhone(context)
+                  ? kMinInteractiveDimension
+                  : _itemHeight,
+            ),
             margin: const EdgeInsets.symmetric(horizontal: Space.xs),
             padding: const EdgeInsets.symmetric(
               horizontal: Space.xs + 2,

@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/di/providers.dart';
 import '../../core/result.dart';
 import '../../data/sources/local_catalog.dart';
+import '../../data/sources/plugins.dart';
 import '../../domain/entities/anime.dart';
 import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/episode.dart';
@@ -212,7 +213,109 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
   }
 }
 
-final heroItemsProvider = Provider<List<AnimeCard>>((ref) {
+final heroItemsProvider = Provider<List<AnimeCard>>(
+  (ref) => _heroItems(ref, posters: false),
+);
+final galleryItemsProvider = Provider<List<AnimeCard>>(
+  (ref) => _heroItems(ref, posters: true),
+);
+
+const galleryLimit = 6;
+const galleryDiscoveries = 'gallery_discoveries';
+
+final galleryFailuresProvider = StateProvider.autoDispose<Set<String>>((ref) {
+  ref.listen(homeRefreshProvider, (_, next) {
+    if (next is AsyncData<void>) ref.invalidateSelf();
+  });
+  return const {};
+});
+
+final _availablePostersProvider = Provider.autoDispose<List<AnimeCard>>((ref) {
+  final candidates = ref.watch(galleryItemsProvider);
+  final failed = ref.watch(galleryFailuresProvider);
+  final plugins =
+      candidates.any((c) => c.coverImageUrl?.startsWith('nyanim-art:') == true)
+      ? ref.watch(sourcePluginsProvider).valueOrNull ?? const <SourcePlugin>[]
+      : const <SourcePlugin>[];
+  return candidates.where((card) {
+    final url = resolveArtwork(card.coverImageUrl, plugins);
+    return url != null && url.isNotEmpty && !failed.contains(url);
+  }).toList();
+});
+
+/// Partagée avec « Voir tout » : une remplaçante ne doit pas aussi apparaître
+/// dans la sélection locale sous le carrousel.
+final visibleGalleryProvider =
+    NotifierProvider.autoDispose<GallerySelection, List<AnimeCard>>(
+      GallerySelection.new,
+    );
+
+class GallerySelection extends AutoDisposeNotifier<List<AnimeCard>> {
+  String? _selected;
+
+  void select(String id) => _selected = id;
+
+  @override
+  List<AnimeCard> build() {
+    final candidates = ref.watch(_availablePostersProvider);
+    final visible = candidates.take(galleryLimit).toList();
+    final index = candidates.indexWhere((card) => card.id == _selected);
+    if (index < 0) {
+      _selected = visible.firstOrNull?.id;
+    } else if (index >= galleryLimit) {
+      visible.last = candidates[index];
+    }
+    return visible;
+  }
+}
+
+/// Le catalogue local ne fournit pas de section personnalisée. Compléter la
+/// galerie avec les affiches restantes du même flux VOSTFR, sans élargir
+/// la sélection à l’index de recherche (qui inclut les séries terminées).
+final forYouProvider = Provider.autoDispose<HomeSection>((ref) {
+  final sections = ref.watch(homeSectionsProvider).valueOrNull ?? const [];
+  final provided = sections.where((s) => s.key == 'for_you').firstOrNull;
+  final taste = ref.watch(heroTasteProvider);
+  const empty = HomeSection(key: galleryDiscoveries, title: 'Pour toi');
+  if (taste == null) return empty;
+  if (provided != null) {
+    final seen = <String>{...taste.disliked};
+    return HomeSection(
+      key: empty.key,
+      title: empty.title,
+      items: provided.items.where((c) => seen.add(c.id)).toList(),
+    );
+  }
+  final items = ref.watch(_availablePostersProvider);
+  final featured = ref.watch(visibleGalleryProvider).map((c) => c.id).toSet();
+  final watching = ref.watch(continueWatchingProvider).valueOrNull ?? const [];
+  final known = {...taste.loved, for (final item in watching) item.animeId};
+  final preferred = {
+    for (final card in items)
+      if (known.contains(card.id)) ...genreKeys(card.genres),
+  };
+  final ranked =
+      [
+        for (final (i, card) in items.indexed)
+          if (!known.contains(card.id) && !featured.contains(card.id))
+            (
+              card: card,
+              rank: i,
+              score: genreKeys(card.genres).intersection(preferred).length,
+            ),
+      ]..sort(
+        (a, b) => a.score == b.score
+            ? a.rank.compareTo(b.rank)
+            : b.score.compareTo(a.score),
+      );
+  return HomeSection(
+    key: empty.key,
+    title: empty.title,
+    items: [for (final entry in ranked) entry.card],
+  );
+});
+
+List<AnimeCard> _heroItems(Ref ref, {required bool posters}) {
   final sections = ref.watch(homeSectionsProvider).valueOrNull ?? const [];
   if (sections.isEmpty) return const <AnimeCard>[];
   final taste = ref.watch(heroTasteProvider);
@@ -221,17 +324,19 @@ final heroItemsProvider = Provider<List<AnimeCard>>((ref) {
   final watching = ref.watch(continueWatchingProvider).valueOrNull ?? const [];
   return rankHeroItems(
     sections,
+    posters: posters,
     loved: taste.loved,
     disliked: taste.disliked,
     watching: {for (final item in watching) item.animeId},
   );
-});
+}
 
 /// Le serveur croise genres, studios, historique et goûts dans « Pour vous ».
 /// Cette affinité peut faire gagner jusqu'à quatre places dans le top réel,
 /// mais un titre hors top ne remplace jamais une tendance avec bannière.
 List<AnimeCard> rankHeroItems(
   List<HomeSection> sections, {
+  bool posters = false,
   required Set<String> loved,
   required Set<String> disliked,
   required Set<String> watching,
@@ -264,6 +369,19 @@ List<AnimeCard> rankHeroItems(
         ...section.items,
   ];
   final seen = <String>{};
+  if (posters) {
+    // Garder les remplaçantes après les six premières : une source peut
+    // disparaître ou une affiche échouer au décodage sur l’appareil.
+    return ordered
+        .where(
+          (card) =>
+              !disliked.contains(card.id) &&
+              card.displayTitle.trim().isNotEmpty &&
+              card.coverImageUrl?.trim().isNotEmpty == true &&
+              seen.add(card.id),
+        )
+        .toList();
+  }
   final eligible = ordered
       .where(
         (card) =>

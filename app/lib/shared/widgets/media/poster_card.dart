@@ -27,6 +27,7 @@ class PosterCard extends StatefulWidget {
     this.badge,
     this.subtitle,
     this.width,
+    this.compact = false,
   });
 
   final AnimeCard card;
@@ -42,6 +43,7 @@ class PosterCard extends StatefulWidget {
   final String? badge;
   final String? subtitle;
   final double? width;
+  final bool compact;
 
   @override
   State<PosterCard> createState() => _PosterCardState();
@@ -57,6 +59,7 @@ class _PosterCardState extends State<PosterCard> {
     final tone = _tone(p, widget.card.colorHex);
     final reduced = MediaQuery.disableAnimationsOf(context);
     final fade = reduced ? Duration.zero : Motion.fast;
+    final radius = widget.compact ? Radii.rSm : Radii.rMd;
 
     // Chaque affiche est isolée dans sa propre couche : sans cela, le survol
     // d'une seule vignette — qui anime son ombre et son relief — invalide la
@@ -98,7 +101,7 @@ class _PosterCardState extends State<PosterCard> {
                       // Au premier plan : aucun décalage de l’affiche ou des
                       // cibles du pointeur quand la carte reçoit le focus.
                       foregroundDecoration: BoxDecoration(
-                        borderRadius: Radii.rMd,
+                        borderRadius: radius,
                         border: _focused
                             ? Border.all(
                                 color: Theme.of(context).colorScheme.primary,
@@ -108,7 +111,7 @@ class _PosterCardState extends State<PosterCard> {
                             : null,
                       ),
                       decoration: BoxDecoration(
-                        borderRadius: Radii.rMd,
+                        borderRadius: radius,
                         boxShadow: [
                           BoxShadow(
                             color: p.clayShadow.withValues(
@@ -128,7 +131,7 @@ class _PosterCardState extends State<PosterCard> {
                         ],
                       ),
                       child: ClipRRect(
-                        borderRadius: Radii.rMd,
+                        borderRadius: radius,
                         child: AspectRatio(
                           aspectRatio: MediaRatio.poster,
                           child: Stack(
@@ -145,20 +148,21 @@ class _PosterCardState extends State<PosterCard> {
                               // qu'après coup), la note au survol. Les deux
                               // étaient auparavant posées là en même temps,
                               // l'une par-dessus l'autre.
-                              Positioned(
-                                top: Space.xs,
-                                left: Space.xs,
-                                child: AnimatedOpacity(
-                                  duration: fade,
-                                  opacity: _hovered ? 0 : 1,
-                                  child: ClayBadge(
-                                    label: kindLabel(widget.card.kind)
-                                        .toUpperCase(),
-                                    tone: kindTone(p, widget.card.kind),
-                                    onImage: true,
+                              if (!widget.compact)
+                                Positioned(
+                                  top: Space.xs,
+                                  left: Space.xs,
+                                  child: AnimatedOpacity(
+                                    duration: fade,
+                                    opacity: _hovered ? 0 : 1,
+                                    child: ClayBadge(
+                                      label: kindLabel(widget.card.kind)
+                                          .toUpperCase(),
+                                      tone: kindTone(p, widget.card.kind),
+                                      onImage: true,
+                                    ),
                                   ),
                                 ),
-                              ),
                               if (widget.badge != null)
                                 Positioned(
                                   top: Space.xs,
@@ -169,22 +173,23 @@ class _PosterCardState extends State<PosterCard> {
                                     onImage: true,
                                   ),
                                 ),
-                              if (ratingLabel(widget.card.averageScore)
-                                  case final score?)
-                                Positioned(
-                                  top: Space.xs,
-                                  left: Space.xs,
-                                  child: AnimatedOpacity(
-                                    duration: fade,
-                                    opacity: _hovered ? 1 : 0,
-                                    child: ClayBadge(
-                                      label: score,
-                                      icon: Icons.star_rounded,
-                                      tone: p.accentGlow,
-                                      onImage: true,
+                              if (!widget.compact)
+                                if (ratingLabel(widget.card.averageScore)
+                                    case final score?)
+                                  Positioned(
+                                    top: Space.xs,
+                                    left: Space.xs,
+                                    child: AnimatedOpacity(
+                                      duration: fade,
+                                      opacity: _hovered ? 1 : 0,
+                                      child: ClayBadge(
+                                        label: score,
+                                        icon: Icons.star_rounded,
+                                        tone: p.accentGlow,
+                                        onImage: true,
+                                      ),
                                     ),
                                   ),
-                                ),
                               if (_hovered || _focused)
                                 Positioned(
                                   left: 0,

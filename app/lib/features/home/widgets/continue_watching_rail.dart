@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/continue_watching.dart';
+import '../../../shared/widgets/app_shell.dart';
 import '../../../shared/widgets/clay/clay_button.dart';
 import '../../../shared/widgets/clay/clay_chip.dart';
 import '../../../shared/widgets/clay/clay_progress.dart';
@@ -40,13 +41,17 @@ class ContinueWatchingRail extends StatelessWidget {
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
 
-    final width = (MediaQuery.sizeOf(context).width - 2 * Space.md).clamp(
-      1.0,
-      336.0,
-    );
+    final phone = AppShell.isPhone(context);
+    final width =
+        (MediaQuery.sizeOf(context).width - (phone ? 64 : 2 * Space.md)).clamp(
+          1.0,
+          336.0,
+        );
     return HomeRail(
       title: upNext ? 'À suivre' : 'Continuer à regarder',
-      subtitle: upNext
+      subtitle: phone
+          ? null
+          : upNext
           ? 'Nouveaux épisodes de vos séries'
           : 'repris à la seconde près, sur tous vos appareils',
       trailing: trailing,

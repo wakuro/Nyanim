@@ -11,6 +11,7 @@ import 'package:anima/domain/entities/user_anime_state.dart';
 import 'package:anima/domain/repositories/sync_repository.dart';
 import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
+import 'package:anima/features/catalog/menus/anime_menu.dart';
 import 'package:anima/features/catalog/widgets/library_action.dart';
 import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/home/home_screen.dart';
@@ -101,6 +102,7 @@ Future<void> mount(
     ProviderScope(
       overrides: [
         animeStateProvider.overrideWith((ref, id) => Stream.value(null)),
+        menuStatesProvider.overrideWith((_) => Stream.value({})),
         ...overrides,
       ],
       child: router != null
@@ -140,6 +142,453 @@ GoRouter _homeRouter() => GoRouter(
   ],
 );
 void main() {
+  const galleryCards = [
+    AnimeCard(
+      id: 'f',
+      canonicalTitle: 'Frieren',
+      kind: 'tv',
+      status: 'finished',
+      episodeCount: 28,
+      genres: ['Animation', 'Adventure'],
+      coverImageUrl: 'demo://f',
+    ),
+    AnimeCard(
+      id: 's',
+      canonicalTitle: 'Suzume',
+      kind: 'movie',
+      status: 'finished',
+      durationMinutes: 122,
+      coverImageUrl: 'demo://s',
+      bannerImageUrl: 'demo://fond',
+    ),
+    AnimeCard(
+      id: 'y',
+      canonicalTitle: 'Your Name.',
+      kind: 'movie',
+      status: 'finished',
+      coverImageUrl: 'demo://y',
+    ),
+  ];
+  Finder cover(String id) =>
+      find.byWidgetPredicate((w) => w is SmartImage && w.url == 'demo://$id');
+  testWidgets(
+    'Galerie : affiche, balayage, choix et actualisation restent synchronisés',
+    (t) async {
+      final items = ValueNotifier(galleryCards);
+      addTearDown(items.dispose);
+      String? played, opened;
+      await mount(
+        t,
+        ListView(
+          children: [
+            ValueListenableBuilder(
+              valueListenable: items,
+              builder: (_, value, _) => HeroCarousel(
+                items: value,
+                onPlay: (c) => played = c.id,
+                onOpen: (c) => opened = c.id,
+                interval: null,
+              ),
+            ),
+          ],
+        ),
+        size: const Size(390, 844),
+      );
+      expect(t.getSize(cover('f')), const Size(220, 330));
+      expect(cover('fond'), findsNothing);
+      expect(find.textContaining('Aventure  ·  28 épisodes'), findsOneWidget);
+      expect(t.getTopLeft(cover('s')).dx, lessThan(345));
+      await t.drag(cover('f'), const Offset(-160, 0));
+      await t.pumpAndSettle();
+      expect(find.text('Suzume'), findsOneWidget);
+      expect(find.textContaining('2 h 02'), findsOneWidget);
+      await t.tap(find.text('Lire'));
+      await t.tap(cover('s'));
+      expect([played, opened], ['s', 's']);
+      expect(t.widget<LibraryAction>(find.byType(LibraryAction)).animeId, 's');
+      items.value = galleryCards.reversed.toList()..removeAt(0);
+      await t.pumpAndSettle();
+      expect(find.text('Suzume'), findsOneWidget);
+      expect(cover('f'), findsOneWidget);
+      await t.tapAt(const Offset(350, 220));
+      await t.pumpAndSettle();
+      expect(find.text('Frieren'), findsOneWidget);
+      items.value = [galleryCards.first];
+      await t.pumpAndSettle();
+      expect(find.byType(SmartImage), findsOneWidget);
+      items.value = [];
+      await t.pumpAndSettle();
+      expect(find.byType(LibraryAction), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Galerie : le menu Ma liste garde la bonne œuvre pendant la rotation',
+    (t) async {
+      (String, WatchStatus)? saved;
+      await mount(
+        t,
+        ListView(
+          children: [
+            HeroCarousel(
+              items: galleryCards,
+              onPlay: (_) {},
+              onOpen: (_) {},
+              interval: const Duration(seconds: 3),
+            ),
+          ],
+        ),
+        size: const Size(390, 844),
+        overrides: [
+          setWatchStatusProvider.overrideWithValue((id, status) async {
+            saved = (id, status);
+            return Result.ok(
+              LibraryChange(
+                UserAnimeState(
+                  animeId: id,
+                  status: status,
+                  totalWatchTimeSeconds: 0,
+                  episodesWatched: 0,
+                  updatedAt: DateTime.utc(2026),
+                ),
+              ),
+            );
+          }),
+        ],
+      );
+      await t.longPress(find.text('Ma liste'));
+      await t.pumpAndSettle();
+      expect(find.text('En cours'), findsOneWidget);
+      await t.pump(const Duration(seconds: 4));
+      await t.pumpAndSettle();
+      expect(find.text('Frieren'), findsOneWidget);
+      await t.tap(find.text('En cours'));
+      await t.pumpAndSettle();
+      expect(saved, ('f', WatchStatus.watching));
+      await t.pump(const Duration(seconds: 4));
+      await t.pumpAndSettle();
+      expect(find.text('Suzume'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Galerie : un changement de voisines annule le balayage en cours',
+    (t) async {
+      final items = ValueNotifier(galleryCards);
+      addTearDown(items.dispose);
+      await mount(
+        t,
+        ListView(
+          children: [
+            ValueListenableBuilder(
+              valueListenable: items,
+              builder: (_, value, _) => HeroCarousel(
+                items: value,
+                onPlay: (_) {},
+                onOpen: (_) {},
+                interval: null,
+              ),
+            ),
+          ],
+        ),
+        size: const Size(390, 844),
+      );
+      final finger = await t.startGesture(t.getCenter(cover('f')));
+      await finger.moveBy(const Offset(-35, 0));
+      await finger.moveBy(const Offset(-80, 0));
+      await t.pump();
+      items.value = [galleryCards.first, galleryCards.last, galleryCards[1]];
+      await t.pump();
+      await finger.moveBy(const Offset(-50, 0));
+      await finger.up();
+      await t.pumpAndSettle();
+      expect(t.widget<LibraryAction>(find.byType(LibraryAction)).animeId, 'f');
+    },
+  );
+
+  testWidgets(
+    'Galerie : Pour toi et sa grille suivent les exclusions et les sorties locales',
+    (t) async {
+      final stream = StreamController<List<HomeSection>>();
+      addTearDown(stream.close);
+      final catalog = [
+        for (var i = 0; i < 10; i++)
+          AnimeCard(
+            id: '$i',
+            canonicalTitle: 'Série $i',
+            kind: 'tv',
+            status: 'finished',
+            coverImageUrl: 'demo://$i',
+            genres: [i == 8 ? 'Aventure' : 'Comédie'],
+          ),
+      ];
+      final taste = HeroTasteController(null, _Catalog());
+      await taste.updateTaste(
+        TasteSelection(loved: [galleryCards.first], disliked: [catalog[7]]),
+      );
+      void update(List<AnimeCard> items) => stream.add([
+        HomeSection(
+          key: 'top_month',
+          title: 'Top',
+          items: [...galleryCards, ...items, items.last],
+        ),
+      ]);
+      update(catalog);
+      await mount(
+        t,
+        const HomeScreen(),
+        size: const Size(390, 844),
+        overrides: [
+          homeRepositoryProvider.overrideWithValue(_Repository()),
+          homeRefreshProvider.overrideWith((_) async {}),
+          warmHomeProvider.overrideWith((_, _) async => 1),
+          continueWatchingProvider.overrideWith((_) => Stream.value([])),
+          heroTasteProvider.overrideWith((_) => taste),
+          homeSectionsProvider.overrideWith((_) => stream.stream),
+        ],
+      );
+      expect(
+        t.widget<HeroCarousel>(find.byType(HeroCarousel)).items,
+        hasLength(6),
+      );
+      expect(find.text('Pour toi').hitTestable(), findsOneWidget);
+      expect(t.getTopLeft(cover('8').last).dx, 20);
+      await t.tap(find.text('Voir tout').first);
+      await t.pumpAndSettle();
+      expect(find.text('Série 8'), findsOneWidget);
+      await t.scrollUntilVisible(
+        find.text('Série 9'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Série 7'), findsNothing);
+      expect(find.text('Série 9').hitTestable(), findsOneWidget);
+      update(catalog.take(8).toList());
+      await t.pumpAndSettle();
+      expect(find.text('Série 8'), findsNothing);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('Frieren'), findsOneWidget);
+      await t.drag(cover('f').first, const Offset(-160, 0));
+      await t.pumpAndSettle();
+      String current() =>
+          t.widget<LibraryAction>(find.byType(LibraryAction)).animeId;
+      expect(current(), 's');
+      void reorder(List<AnimeCard> items) => stream.add([
+        HomeSection(key: 'top_month', title: 'Top', items: items),
+      ]);
+      reorder([...catalog, ...galleryCards]);
+      await t.pumpAndSettle();
+      expect(
+        current(),
+        's',
+        reason: 'la sélection reste disponible au-delà du sixième rang',
+      );
+      expect(
+        t.widget<HeroCarousel>(find.byType(HeroCarousel)).items,
+        hasLength(6),
+      );
+      expect(
+        cover('s'),
+        findsOneWidget,
+        reason: 'pas de doublon dans Pour toi',
+      );
+      reorder(catalog);
+      await t.pumpAndSettle();
+      expect(current(), '0');
+    },
+  );
+
+  testWidgets('Galerie : une affiche sans bandeau suffit sur téléphone', (
+    t,
+  ) async {
+    await mount(
+      t,
+      const HomeScreen(),
+      size: const Size(390, 844),
+      overrides: [
+        homeRepositoryProvider.overrideWithValue(_Repository()),
+        catalogRepositoryProvider.overrideWithValue(_Catalog()),
+        homeRefreshProvider.overrideWith((_) async {}),
+        continueWatchingProvider.overrideWith((_) => Stream.value([])),
+        heroTasteProvider.overrideWith(
+          (_) => HeroTasteController(null, _Catalog()),
+        ),
+        homeSectionsProvider.overrideWith(
+          (_) => Stream.value([
+            HomeSection(
+              key: 'for_you',
+              title: 'Pour toi',
+              items: [...galleryCards, premium('b')],
+            ),
+          ]),
+        ),
+      ],
+    );
+    expect(find.byType(HeroCarousel), findsOneWidget);
+    expect(
+      t.widget<HeroCarousel>(find.byType(HeroCarousel)).items.map((c) => c.id),
+      ['f', 's', 'y'],
+    );
+    expect(t.getTopLeft(find.text('Pour toi')).dy, lessThan(700));
+    expect(t.getSize(cover('f').last).width, closeTo(114, 1));
+    expect(find.text('FILM'), findsNothing);
+    t.widget<SmartImage>(cover('f').first).onError!('demo://f');
+    await t.pumpAndSettle();
+    expect(
+      t.widget<HeroCarousel>(find.byType(HeroCarousel)).items.map((c) => c.id),
+      ['s', 'y'],
+    );
+    for (final id in ['s', 'y']) {
+      t.widget<SmartImage>(cover(id).first).onError!('demo://$id');
+      await t.pumpAndSettle();
+    }
+    expect(find.byType(HeroCarousel), findsNothing);
+    expect(find.text('Pour toi').hitTestable(), findsOneWidget);
+    ProviderScope.containerOf(
+      t.element(find.byType(HomeScreen)),
+      listen: false,
+    ).invalidate(homeRefreshProvider);
+    await t.pumpAndSettle();
+    expect(
+      find.byType(HeroCarousel),
+      findsOneWidget,
+      reason: 'nouvel essai après une actualisation réussie',
+    );
+  });
+
+  testWidgets(
+    'Galerie : le premier rail apparaît à 320 points avec encoche et onglets',
+    (t) async {
+      // La police carrée du moteur de test double la largeur des métadonnées.
+      await t.runAsync(
+        () => (FontLoader(
+          'Inter',
+        )..addFont(rootBundle.load('assets/fonts/Inter.ttf'))).load(),
+      );
+      t.view.padding = const FakeViewPadding(top: 39, bottom: 24);
+      await mount(
+        t,
+        const HomeScreen(),
+        size: const Size(320, 640),
+        overrides: [
+          homeRepositoryProvider.overrideWithValue(_Repository()),
+          catalogRepositoryProvider.overrideWithValue(_Catalog()),
+          homeRefreshProvider.overrideWith((_) async {}),
+          continueWatchingProvider.overrideWith((_) => Stream.value([])),
+          heroTasteProvider.overrideWith(
+            (_) => HeroTasteController(null, _Catalog()),
+          ),
+          homeSectionsProvider.overrideWith(
+            (_) => Stream.value([
+              const HomeSection(
+                key: 'for_you',
+                title: 'Pour vous',
+                items: galleryCards,
+              ),
+            ]),
+          ),
+        ],
+      );
+      expect(
+        t.getTopLeft(cover('f').last).dy,
+        lessThan(640 - 39 - 24 - 60 - 20),
+      );
+    },
+  );
+
+  testWidgets(
+    'Galerie en paysage : les actions restent au-dessus des onglets',
+    (t) async {
+      await mount(
+        t,
+        ListView(
+          children: [
+            HeroCarousel(items: galleryCards, onPlay: (_) {}, onOpen: (_) {}),
+          ],
+        ),
+        size: const Size(844, 390),
+      );
+      expect(t.getBottomLeft(find.text('Lire')).dy, lessThan(300));
+      expect(
+        t.getTopLeft(find.text('Frieren')).dx,
+        greaterThan(t.getTopRight(cover('f')).dx),
+      );
+    },
+  );
+
+  testWidgets(
+    'Galerie : rotation suspendue au toucher, défilement vertical libre',
+    (t) async {
+      await mount(
+        t,
+        ListView(
+          children: [
+            HeroCarousel(
+              items: galleryCards,
+              onPlay: (_) {},
+              onOpen: (_) {},
+              interval: const Duration(seconds: 3),
+            ),
+            const SizedBox(height: 1100),
+          ],
+        ),
+        size: const Size(390, 844),
+      );
+      final finger = await t.startGesture(t.getCenter(cover('f')));
+      await t.pump(const Duration(seconds: 4));
+      expect(find.text('Frieren'), findsOneWidget);
+      await finger.moveBy(const Offset(0, -50));
+      await finger.moveBy(const Offset(0, -85));
+      await finger.up();
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(cover('f')).dy, lessThan(0));
+      await t.pump(const Duration(seconds: 3));
+      await t.pumpAndSettle();
+      expect(find.text('Suzume'), findsOneWidget);
+    },
+  );
+  testWidgets('Galerie : aucune rotation hors champ ou en arrière-plan', (
+    t,
+  ) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await mount(
+      t,
+      CustomScrollView(
+        controller: scroll,
+        slivers: [
+          SliverToBoxAdapter(
+            child: HeroCarousel(
+              items: galleryCards,
+              onPlay: (_) {},
+              onOpen: (_) {},
+              interval: const Duration(seconds: 3),
+            ),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 1500)),
+        ],
+      ),
+      size: const Size(390, 844),
+    );
+    scroll.jumpTo(700);
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 4));
+    scroll.jumpTo(0);
+    await t.pumpAndSettle();
+    expect(find.text('Frieren'), findsOneWidget);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await t.pump(const Duration(seconds: 4));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(find.text('Frieren'), findsOneWidget);
+    await t.pump(const Duration(seconds: 3));
+    await t.pumpAndSettle();
+    expect(find.text('Suzume'), findsOneWidget);
+  });
   testWidgets(
     'la session surveille les sorties fenêtre masquée, sans requêtes concurrentes',
     (tester) async {
@@ -185,6 +634,8 @@ void main() {
         ProviderScope(
           overrides: [
             homeRepositoryProvider.overrideWithValue(_Repository()),
+            catalogRepositoryProvider.overrideWithValue(_Catalog()),
+            menuStatesProvider.overrideWith((_) => Stream.value({})),
             homeRefreshProvider.overrideWith((_) async {}),
             heroItemsProvider.overrideWith((_) => []),
             continueWatchingProvider.overrideWith((_) => Stream.value([])),
@@ -242,6 +693,7 @@ void main() {
       size: const Size(390, 750),
       overrides: [
         homeRepositoryProvider.overrideWithValue(repo),
+        catalogRepositoryProvider.overrideWithValue(_Catalog()),
         browseIndexProvider.overrideWith((_) => visible.stream),
         homeRefreshProvider.overrideWith((_) async {}),
         heroItemsProvider.overrideWith((_) => []),
@@ -299,6 +751,7 @@ void main() {
           heroItemsProvider.overrideWith((_) => []),
           continueWatchingProvider.overrideWith((_) => Stream.value([])),
           nextEpisodesProvider.overrideWith((_) => Stream.value([item])),
+          catalogRepositoryProvider.overrideWithValue(_Catalog()),
           broadcastNumberingProvider.overrideWith(
             (_, id) async => (season: 3, episode: 11, absolute: 58),
           ),
@@ -382,6 +835,17 @@ void main() {
     expect(mark, findsOneWidget);
     await t.tap(mark);
     await t.pump();
+    expect(watched, 'anilist:1:s1:e11');
+    watched = null;
+    await mouse.moveTo(Offset.zero);
+    t.view.physicalSize = const Size(390, 844);
+    await t.pumpAndSettle();
+    expect(mark, findsNothing);
+    await t.longPress(find.text('ÉP. 11'));
+    await t.pumpAndSettle();
+    expect(find.text('Lire depuis le début').hitTestable(), findsOneWidget);
+    await t.tap(find.text('Marquer comme vu'));
+    await t.pumpAndSettle();
     expect(watched, 'anilist:1:s1:e11');
   });
   test('notes sur dix, corrections historiques et absence de vote', () {
@@ -563,6 +1027,7 @@ void main() {
     final top = List.generate(8, (i) => premium('$i'));
     final container = ProviderContainer(
       overrides: [
+        catalogRepositoryProvider.overrideWithValue(_Catalog()),
         homeSectionsProvider.overrideWith(
           (_) => Stream.value([
             HomeSection(
@@ -692,7 +1157,7 @@ void main() {
         ListView(
           children: [
             HeroCarousel(
-              items: cards,
+              items: size.width < 600 ? galleryCards : cards,
               onPlay: (c) => played = c.id,
               onOpen: (c) => opened = c.id,
             ),
@@ -724,15 +1189,17 @@ void main() {
         ],
       );
       expect(t.takeException(), isNull);
+      final phone = size.width < 600;
+      final first = phone ? galleryCards.first : cards.first;
       final poster = find.byWidgetPredicate(
         (w) =>
             w is SmartImage &&
-            w.url == cards.first.coverImageUrl &&
+            w.url == first.coverImageUrl &&
             w.fit == BoxFit.contain,
       );
       final rect = t.getRect(poster);
       expect(rect.width / rect.height, closeTo(2 / 3, .01));
-      final title = t.getRect(find.text(cards.first.displayTitle));
+      final title = t.getRect(find.text(first.displayTitle));
       if (size.width < 600) {
         expect(rect.bottom, lessThanOrEqualTo(title.top));
       } else {
@@ -740,18 +1207,28 @@ void main() {
       }
       for (final control in [
         find.text('Lire'),
-        find.byIcon(Icons.info_outline_rounded),
-        find.text('Ajouter à ma liste'),
+        if (phone) poster else find.byIcon(Icons.info_outline_rounded),
+        find.text(phone ? 'Ma liste' : 'Ajouter à ma liste'),
       ]) {
         await t.ensureVisible(control);
         await t.pumpAndSettle();
         await t.tap(control);
         await t.pumpAndSettle();
       }
-      expect([played, opened, added], ['a', 'a', 'a']);
+      expect([played, opened, added], List.filled(3, first.id));
       await t.tap(find.text('Annuler'));
       await t.pumpAndSettle();
-      expect(undone, 'a');
+      expect(undone, first.id);
+      if (phone) {
+        expect(find.text('Ma liste'), findsOneWidget);
+        await t.ensureVisible(poster);
+        await t.pumpAndSettle();
+        await t.drag(poster, const Offset(-150, 0));
+        await t.pumpAndSettle();
+        expect(find.text('Suzume'), findsOneWidget);
+        expect(cover('fond'), findsNothing);
+        return;
+      }
       expect(find.text('Ajouter à ma liste'), findsOneWidget);
       final next = find.byTooltip('Œuvre suivante');
       await t.ensureVisible(next);
@@ -924,7 +1401,30 @@ void main() {
           ],
         ),
         size: const Size(360, 720),
+        overrides: [
+          continueWatchingProvider.overrideWith((_) => Stream.value([item])),
+        ],
       );
+      await t.longPressAt(t.getCenter(find.byType(SmartImage)));
+      await t.pumpAndSettle();
+      final command = find.text('Marquer comme vu');
+      for (final name in [
+        'Reprendre',
+        'Lire depuis le début',
+        'Marquer comme vu',
+      ]) {
+        final row = find
+            .ancestor(
+              of: find.text(name),
+              matching: find.byType(AnimatedContainer),
+            )
+            .first;
+        expect(t.getSize(row).height, greaterThanOrEqualTo(48));
+      }
+      await t.tap(command);
+      await t.pumpAndSettle();
+      expect(actions, ['vu:ep']);
+      actions.clear();
       final mark = find.byTooltip('Marquer comme vu');
       expect(mark, findsNothing);
       expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
@@ -966,7 +1466,10 @@ void main() {
         const HomeScreen(),
         size: const Size(360, 540),
         scale: 2,
-        overrides: [homeRepositoryProvider.overrideWithValue(repo)],
+        overrides: [
+          homeRepositoryProvider.overrideWithValue(repo),
+          catalogRepositoryProvider.overrideWithValue(_Catalog()),
+        ],
       );
       expect(find.text('Premier chargement du catalogue…'), findsOneWidget);
       expect(find.text('Réessayer'), findsNothing);
@@ -1004,6 +1507,8 @@ void main() {
         scale: 2,
         reduced: true,
         overrides: [
+          homeRepositoryProvider.overrideWithValue(_Repository()),
+          catalogRepositoryProvider.overrideWithValue(_Catalog()),
           homeRefreshProvider.overrideWith((ref) async {
             if (++attempts == 1) throw AppFailure.network('Hors ligne');
           }),
@@ -1025,6 +1530,7 @@ void main() {
         scrollable: find.byType(Scrollable).first,
         maxScrolls: 12,
       );
+      await t.pumpAndSettle();
       await t.tap(find.text('Réessayer'));
       await t.pumpAndSettle();
       expect(attempts, 2);

@@ -1,5 +1,28 @@
 import 'episode.dart';
 
+/// Les genres d’AniList arrivent en anglais, ceux des fiches corrigées
+/// et des instances personnelles peuvent déjà être en français.
+String genreLabel(String value) => switch (value.trim().toLowerCase()) {
+  'adventure' => 'Aventure',
+  'comedy' => 'Comédie',
+  'drama' => 'Drame',
+  'fantasy' => 'Fantastique',
+  'horror' => 'Horreur',
+  'music' => 'Musique',
+  'mystery' => 'Mystère',
+  'psychological' => 'Psychologique',
+  'sci-fi' => 'Science-fiction',
+  'slice of life' => 'Tranche de vie',
+  'sports' => 'Sport',
+  'supernatural' => 'Surnaturel',
+  _ => value.trim(),
+};
+
+Set<String> genreKeys(List<String> genres) => genres
+    .map((g) => genreLabel(g).toLowerCase())
+    .where((g) => g.isNotEmpty && g != 'animation')
+    .toSet();
+
 /// Les versions antérieures de l’éditeur acceptaient des notes sur cent.
 double? scoreOnTen(double? value) {
   if (value == null || !value.isFinite || value < 0 || value > 100) return null;

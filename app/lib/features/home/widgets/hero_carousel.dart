@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/di/providers.dart';
+import '../../../core/platform/viewport.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/entities/anime.dart';
 import '../../../shared/widgets/app_shell.dart';
@@ -15,6 +17,8 @@ import '../../../shared/widgets/media/artwork_scope.dart';
 import '../../catalog/catalog_controller.dart';
 import '../../catalog/widgets/library_action.dart';
 
+part 'poster_gallery.dart';
+
 class HeroCarousel extends StatefulWidget {
   const HeroCarousel({
     super.key,
@@ -22,11 +26,15 @@ class HeroCarousel extends StatefulWidget {
     required this.onOpen,
     required this.onPlay,
     this.interval = Motion.carousel,
+    this.onPosterError,
+    this.onSelected,
   });
 
   final List<AnimeCard> items;
   final ValueChanged<AnimeCard> onOpen;
   final ValueChanged<AnimeCard> onPlay;
+  final ValueChanged<String>? onPosterError;
+  final ValueChanged<String>? onSelected;
 
   /// Un intervalle nul laisse les flèches et le sélecteur manuels actifs.
   final Duration? interval;
@@ -35,15 +43,27 @@ class HeroCarousel extends StatefulWidget {
   State<HeroCarousel> createState() => _HeroCarouselState();
 }
 
-class _HeroCarouselState extends State<HeroCarousel> {
+class _HeroCarouselState extends State<HeroCarousel>
+    with WidgetsBindingObserver {
   int _index = 0;
   bool _hovered = false;
   bool _focused = false;
   bool _choosing = false;
+  final _touches = <int>{};
   bool _paused = false;
   bool _reduceMotion = false;
   bool _visible = true;
   Timer? _timer;
+  ScrollPosition? _scroll;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _schedule();
 
   @override
   void didChangeDependencies() {
@@ -52,6 +72,12 @@ class _HeroCarouselState extends State<HeroCarousel> {
         MediaQuery.disableAnimationsOf(context) ||
         MediaQuery.accessibleNavigationOf(context);
     _visible = TickerMode.valuesOf(context).enabled;
+    final position = Scrollable.maybeOf(context, axis: Axis.vertical)?.position;
+    if (_scroll != position) {
+      _scroll?.removeListener(_schedule);
+      _scroll = position;
+      _scroll?.addListener(_schedule);
+    }
     _schedule();
   }
 
@@ -74,21 +100,34 @@ class _HeroCarouselState extends State<HeroCarousel> {
   void _schedule() {
     _timer?.cancel();
     final interval = widget.interval;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (interval == null ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
         widget.items.length < 2 ||
         _hovered ||
         _focused ||
         _choosing ||
+        _touches.isNotEmpty ||
         _paused ||
         _reduceMotion ||
         !_visible) {
       return;
+    }
+    // Le carrousel est le premier élément de l’accueil. Un sliver sorti du
+    // champ conserve son état et son TickerMode, mais ne doit plus tourner.
+    final position = _scroll;
+    if (position != null && position.hasPixels && position.pixels > 0) {
+      final box = context.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize && position.pixels >= box.size.height) {
+        return;
+      }
     }
     _timer = Timer(interval, () => _select(_index + 1));
   }
 
   void _select(int index) {
     setState(() => _index = index % widget.items.length);
+    widget.onSelected?.call(widget.items[_index].id);
     _schedule();
   }
 
@@ -97,8 +136,14 @@ class _HeroCarouselState extends State<HeroCarousel> {
     _schedule();
   }
 
+  void _release(PointerEvent event) {
+    if (_touches.remove(event.pointer)) _schedule();
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _scroll?.removeListener(_schedule);
     _timer?.cancel();
     super.dispose();
   }
@@ -132,13 +177,31 @@ class _HeroCarouselState extends State<HeroCarousel> {
             _hovered = false;
             _schedule();
           },
-          child: _HeroFrame(
-            card: card,
-            reduceMotion: _reduceMotion,
-            onPlay: () => widget.onPlay(card),
-            onOpen: () => widget.onOpen(card),
-            pagination: multiple ? _pagination() : null,
-          ),
+          child: AppShell.isPhone(context)
+              ? Listener(
+                  onPointerDown: (event) {
+                    _touches.add(event.pointer);
+                    _timer?.cancel();
+                  },
+                  onPointerUp: _release,
+                  onPointerCancel: _release,
+                  child: _PosterGallery(
+                    items: widget.items,
+                    index: _index,
+                    reduceMotion: _reduceMotion,
+                    onSelect: _select,
+                    onPlay: () => widget.onPlay(card),
+                    onOpen: () => widget.onOpen(card),
+                    onError: widget.onPosterError,
+                  ),
+                )
+              : _HeroFrame(
+                  card: card,
+                  reduceMotion: _reduceMotion,
+                  onPlay: () => widget.onPlay(card),
+                  onOpen: () => widget.onOpen(card),
+                  pagination: multiple ? _pagination() : null,
+                ),
         ),
       ),
     );

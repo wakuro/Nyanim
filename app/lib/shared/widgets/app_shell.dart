@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/di/providers.dart';
+import '../../core/platform/viewport.dart';
 import '../../core/theme/app_theme.dart';
 import '../../features/search/browse_index.dart';
 import '../../features/search/search_overlay.dart';
@@ -112,10 +113,8 @@ class AppShell extends ConsumerStatefulWidget {
   static const double topInset = barHeight + 24;
   static const double phoneBarHeight = 54;
 
-  static bool isPhone(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    return size.width < 600 || (size.height < 500 && size.width < 960);
-  }
+  static bool isPhone(BuildContext context) =>
+      isPhoneSize(MediaQuery.sizeOf(context));
 
   @override
   ConsumerState<AppShell> createState() => _AppShellState();
@@ -155,6 +154,8 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).uri.toString();
     final phone = AppShell.isPhone(context);
+    final gallery = phone && Uri.parse(location).path == '/home';
+    final p = context.palette;
 
     return CallbackShortcuts(
       bindings: {
@@ -196,25 +197,38 @@ class _AppShellState extends ConsumerState<AppShell> {
               phone && MediaQuery.viewInsetsOf(context).bottom == 0
               ? _PhoneTabs(location: location)
               : null,
-          body: SafeArea(
-            bottom: false,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: _onScroll,
-                    child: widget.child,
-                  ),
+          body: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: p.isDark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: gallery ? p.galleryLight : null,
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _onScroll,
+                        child: widget.child,
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: phone
+                          ? _PhoneHeader(
+                              condensed: _condensed,
+                              transparent: gallery && !_condensed,
+                            )
+                          : _NavBar(condensed: _condensed, location: location),
+                    ),
+                  ],
                 ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: phone
-                      ? _PhoneHeader(condensed: _condensed)
-                      : _NavBar(condensed: _condensed, location: location),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -224,8 +238,9 @@ class _AppShellState extends ConsumerState<AppShell> {
 }
 
 class _PhoneHeader extends ConsumerWidget {
-  const _PhoneHeader({required this.condensed});
+  const _PhoneHeader({required this.condensed, required this.transparent});
   final bool condensed;
+  final bool transparent;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -234,7 +249,7 @@ class _PhoneHeader extends ConsumerWidget {
       height: AppShell.phoneBarHeight,
       padding: const EdgeInsets.only(left: 20, right: 12),
       decoration: BoxDecoration(
-        color: p.canvas,
+        color: transparent ? Colors.transparent : p.canvas,
         border: condensed
             ? Border(bottom: BorderSide(color: p.hairline))
             : null,
@@ -260,6 +275,7 @@ class _PhoneHeader extends ConsumerWidget {
                           fit: BoxFit.scaleDown,
                           child: Text(
                             'Nyanim',
+                            textScaler: TextScaler.noScaling,
                             style: _wordmarkStyle(context)?.copyWith(
                               fontSize: 23,
                               letterSpacing: -.9,
@@ -276,6 +292,7 @@ class _PhoneHeader extends ConsumerWidget {
           ),
           IconButton(
             tooltip: 'Rechercher',
+            color: p.textHigh,
             onPressed: () => showSearchOverlay(context),
             icon: const Icon(Icons.search_rounded, size: 26),
           ),
@@ -304,7 +321,7 @@ class _PhoneTabs extends StatelessWidget {
       'Ma bibliothèque',
       '/library',
       shortLabel: 'Bibliothèque',
-      icon: Icons.local_library_outlined,
+      icon: Icons.library_books_outlined,
     ),
   ];
 
@@ -318,10 +335,14 @@ class _PhoneTabs extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: Row(
-          children: [
-            for (final tab in destinations) Expanded(child: _tab(context, tab)),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(
+            children: [
+              for (final tab in destinations)
+                Expanded(child: _tab(context, tab)),
+            ],
+          ),
         ),
       ),
     );
@@ -332,7 +353,7 @@ class _PhoneTabs extends StatelessWidget {
         tab.isActive(location) ||
         (tab.location == '/home' && location.startsWith('/home/'));
     final color = active
-        ? Theme.of(context).colorScheme.primary
+        ? context.palette.galleryAccent
         : context.palette.textMid;
     final label = 'Navigation : ${tab.label}';
     return Tooltip(
@@ -346,7 +367,7 @@ class _PhoneTabs extends StatelessWidget {
           onTap: () => context.go(tab.location),
           child: ExcludeSemantics(
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
+              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -362,6 +383,8 @@ class _PhoneTabs extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     child: Text(
                       tab.shortLabel ?? tab.label,
+                      textScaler: MediaQuery.textScalerOf(context)
+                          .clamp(maxScaleFactor: 1.3),
                       maxLines: 1,
                       style: TextStyle(
                         fontSize: 11,
@@ -780,7 +803,12 @@ MenuStyle _menuStyle(BuildContext context) => MenuStyle(
 class _AvatarMenu extends ConsumerWidget {
   const _AvatarMenu();
 
-  Widget _button(BuildContext context, String label, VoidCallback onPressed) {
+  Widget _button(
+    BuildContext context,
+    String label,
+    VoidCallback onPressed, {
+    bool guest = false,
+  }) {
     if (!AppShell.isPhone(context)) {
       return ClayIconButton(
         icon: Icons.person_rounded,
@@ -792,22 +820,29 @@ class _AvatarMenu extends ConsumerWidget {
     return IconButton(
       tooltip: label,
       onPressed: onPressed,
+      padding: const EdgeInsets.all(6),
       icon: Container(
-        width: 32,
-        height: 32,
+        width: 36,
+        height: 36,
+        padding: const EdgeInsets.all(1),
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: p.surfaceHigh,
-          border: Border.all(
-            color: Theme.of(context).colorScheme.primary,
-            width: 1.5,
-          ),
+          border: Border.all(color: p.galleryAccent, width: 1.5),
         ),
-        child: Icon(
-          Icons.person_rounded,
-          size: 22,
-          color: Theme.of(context).colorScheme.primary,
-        ),
+        child: guest
+            ? ClipOval(
+                child: Image.asset(
+                  'assets/branding/guest.webp',
+                  fit: BoxFit.cover,
+                  excludeFromSemantics: true,
+                ),
+              )
+            : Icon(
+                Icons.person_rounded,
+                size: 22,
+                color: Theme.of(context).colorScheme.primary,
+              ),
       ),
     );
   }
@@ -815,7 +850,12 @@ class _AvatarMenu extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (ref.watch(localOnlyProvider)) {
-      return _button(context, 'Profil local', () => context.go('/profile'));
+      return _button(
+        context,
+        'Profil local',
+        () => context.go('/profile'),
+        guest: true,
+      );
     }
     final p = context.palette;
 

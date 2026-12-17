@@ -400,6 +400,8 @@ void main() {
       final view =
           TestWidgetsFlutterBinding.instance.platformDispatcher.views.first;
       addTearDown(view.resetDevicePixelRatio);
+      addTearDown(view.resetPhysicalSize);
+      view.physicalSize = const ui.Size(3072, 2304);
       final client = _client(
         (r) =>
             '''<html lang="fr"><link rel="canonical" href="https://www.themoviedb.org${r.uri.path}">
@@ -413,6 +415,22 @@ void main() {
         '$_cdn/fr.jpg',
       );
       view.devicePixelRatio = 3;
+      expect(
+        (await client.artwork('tmdb:movie:77', movie: true))?.poster,
+        '$_cdn/en.jpg',
+      );
+      // Sur téléphone la galerie ne dépasse pas 248 points, même à 3×.
+      view.physicalSize = const ui.Size(1170, 2532);
+      expect(
+        (await client.artwork('tmdb:movie:77', movie: true))?.poster,
+        '$_cdn/fr.jpg',
+      );
+      view.physicalSize = const ui.Size(2532, 1170);
+      expect(
+        (await client.artwork('tmdb:movie:77', movie: true))?.poster,
+        '$_cdn/fr.jpg',
+      );
+      view.devicePixelRatio = 4;
       expect(
         (await client.artwork('tmdb:movie:77', movie: true))?.poster,
         '$_cdn/en.jpg',

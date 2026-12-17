@@ -9,6 +9,7 @@ import 'package:html/dom.dart' show Document;
 import 'package:html/parser.dart' as html;
 import 'package:pool/pool.dart';
 
+import '../../core/platform/viewport.dart';
 import '../../domain/entities/anime.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/simulcast_entry.dart';
@@ -205,13 +206,16 @@ class MetadataClient {
     final key = RegExp(r'^(anilist|tmdb:movie|tmdb:tv):([1-9]\d*)$')
         .firstMatch(id);
     if (key == null) return null;
-    // La fiche montre une affiche de 300 points au maximum. Le cache est
-    // partagé avec les rails : viser d'emblée le grand format, au moins 2x.
-    final density = _dispatcher.views.fold(
-      2.0,
-      (d, view) => math.max(d, view.devicePixelRatio),
-    );
-    final width = (300 * density).ceil().clamp(600, 1600);
+    // Le cache est partagé entre fenêtres : couvrir la plus grande affiche
+    // physique (galerie sur téléphone, fiche ailleurs), avec un minimum HD.
+    final width = _dispatcher.views.fold(600, (target, view) {
+      final density = view.devicePixelRatio;
+      final size = view.physicalSize / density;
+      final points = !size.isEmpty && isPhoneSize(size)
+          ? galleryPosterWidth
+          : 300.0;
+      return math.max(target, (points * density).ceil().clamp(600, 1600));
+    });
     try {
       return await _artwork.read(
         '$id:$type:$width',

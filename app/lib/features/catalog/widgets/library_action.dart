@@ -31,11 +31,13 @@ class LibraryAction extends ConsumerStatefulWidget {
     required this.animeId,
     required this.state,
     this.onBanner = false,
+    this.compact = false,
   });
 
   final String animeId;
   final UserAnimeState? state;
   final bool onBanner;
+  final bool compact;
 
   @override
   ConsumerState<LibraryAction> createState() => _LibraryActionState();
@@ -204,6 +206,14 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
 
     return MenuAnchor(
       childFocusNode: _menuFocus,
+      onClose: () {
+        // MenuAnchor rend le focus au bouton. Au toucher il bloquerait la
+        // rotation de la galerie ; au clavier, conserver ce point de retour.
+        if (widget.compact &&
+            FocusManager.instance.highlightMode == FocusHighlightMode.touch) {
+          _menuFocus.unfocus();
+        }
+      },
       style: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(p.surfaceHigh),
         surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
@@ -244,6 +254,36 @@ class _LibraryActionState extends ConsumerState<LibraryAction> {
       builder: (context, controller, _) {
         void toggle() =>
             controller.isOpen ? controller.close() : controller.open();
+        if (widget.compact) {
+          return OutlinedButton.icon(
+            focusNode: _menuFocus,
+            onPressed: _busy
+                ? null
+                : current == null
+                ? () => _write(ref.read(addToLibraryProvider))
+                : toggle,
+            onLongPress: _busy ? null : toggle,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 48),
+              visualDensity: VisualDensity.standard,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              side: BorderSide(color: p.hairline),
+              foregroundColor: p.textHigh,
+              backgroundColor: p.surfaceRaised,
+              textStyle: const TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w600,
+                fontSize: 15,
+              ),
+            ),
+            icon: Icon(icon, size: 22),
+            label: Text(
+              label == _add ? 'Ma liste' : label,
+              semanticsLabel: favorite ? '$label, favori' : label,
+              textAlign: TextAlign.center,
+            ),
+          );
+        }
         final actions = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
