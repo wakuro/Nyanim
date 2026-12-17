@@ -1,7 +1,7 @@
 name: anima
 description: Client natif Nyanim — streaming d'anime P2P.
 publish_to: "none"
-version: 0.5.0+21
+version: 0.5.0+22
 
 environment:
   sdk: "^3.13.0"

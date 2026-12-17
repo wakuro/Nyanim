@@ -90,7 +90,9 @@ jobs:
 
   ios:
     name: Nyanim iOS (compilation sans signature)
-    runs-on: macos-26
+    # Réserver le runner Apple Silicon à l’application macOS. Xcode et Go
+    # compilent pour l’iPhone ARM64 depuis un hôte Intel.
+    runs-on: macos-26-intel
     timeout-minutes: 40
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -117,6 +119,8 @@ jobs:
           bundle=build/ios/iphoneos/Runner.app
           mpv="$bundle/Frameworks/Mpv.framework/Mpv"
           test -s "$mpv"
+          lipo "$bundle/Runner" -verify_arch arm64
+          lipo "$mpv" -verify_arch arm64
           nm -gU "$mpv" > "$RUNNER_TEMP/mpv-symbols.txt"
           for symbol in mpv_create mpv_initialize mpv_command mpv_render_context_create; do
             grep -E " T _$symbol$" "$RUNNER_TEMP/mpv-symbols.txt"
