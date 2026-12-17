@@ -53,7 +53,9 @@ Sur téléphone, balaie les affiches ou touche celle d’à côté pour la centr
 
 Sur Android et iOS, la lecture passe actuellement par une API personnelle compatible. Tu peux en ajouter plusieurs dans les réglages.
 
-Les [compilations mobiles](https://github.com/wakuro/Nyanim/actions/workflows/build-mobile.yml) fournissent un **APK de test Android ARM64** et vérifient la compilation iOS sans signature. L’APK utilise une clé de test temporaire : pour conserver les données locales entre mises à jour, compile avec la même clé. L’installation sur iPhone nécessite une signature dans Xcode.
+**Android ARM64 :** [télécharge la dernière version de test](https://nightly.link/wakuro/Nyanim/workflows/build-mobile.yml/main/Nyanim-1.0.2-Android-arm64.zip), extrais le fichier `.apk` du ZIP et ouvre-le sur ton téléphone. L’APK utilise une clé de test temporaire : pour conserver les données locales entre mises à jour, compile avec la même clé.
+
+**iPhone :** les [compilations mobiles](https://github.com/wakuro/Nyanim/actions/workflows/build-mobile.yml) vérifient la version iOS sans signature. L’installation sur iPhone nécessite une signature dans Xcode.
 
 ## Autres plateformes et documentation
 

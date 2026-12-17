@@ -51,10 +51,14 @@ jobs:
           "$tools/apksigner" verify "$apk"
           "$tools/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'
           unzip -t "$apk" assets/flutter_assets/assets/branding/guest.webp lib/arm64-v8a/libmpv.so
-          cp "$apk" "$RUNNER_TEMP/Nyanim-$VERSION-Android-arm64.apk"
+          # Le lien public sans compte requiert une archive ZIP.
+          base="$RUNNER_TEMP/Nyanim-$VERSION-Android-arm64"
+          cp "$apk" "$base.apk"
+          zip -0 -j "$base.zip" "$base.apk"
+          unzip -t "$base.zip"
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/Nyanim-${{ env.VERSION }}-Android-arm64.apk
+          path: ${{ runner.temp }}/Nyanim-${{ env.VERSION }}-Android-arm64.zip
           archive: false
           if-no-files-found: error
 
