@@ -29,7 +29,7 @@ env:
 jobs:
   android:
     name: Nyanim Android ARM64 (test)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
@@ -57,11 +57,17 @@ jobs:
           cache: true
       - run: flutter pub get --enforce-lockfile
       - run: dart run build_runner build
-      - name: Vérifier la lecture, la reprise et les pistes avec libmpv
+      - name: Installer libmpv et FFmpeg depuis les dépôts Ubuntu
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libmpv2 ffmpeg
-          bash tool/mpv_test.sh
+          apt_options=(-o Acquire::Retries=3 -o DPkg::Lock::Timeout=60)
+          # Les dépôts tiers du runner ne fournissent aucune de ces dépendances.
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            apt_options+=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends libmpv2 ffmpeg
+      - name: Vérifier la lecture, la reprise et les pistes avec libmpv
+        run: bash tool/mpv_test.sh
       - name: Compiler et contrôler l’APK de test
         run: |
           flutter build apk --no-pub --release --target-platform android-arm64 --build-name="$VERSION" --build-number="$BUILD_NUMBER"
