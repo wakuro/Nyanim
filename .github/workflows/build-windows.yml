@@ -42,7 +42,7 @@ jobs:
           Copy-Item package.json, server.js, video.js $runtime
           Move-Item node_modules $runtime
           "NYANIM_STREAMER_DIR=$runtime" >> $env:GITHUB_ENV
-      - uses: subosito/flutter-action@v2.23.0
+      - uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: '3.47.4'
           channel: stable

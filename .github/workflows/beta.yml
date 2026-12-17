@@ -3,7 +3,7 @@ name: Nyanim bêta
 on:
   workflow_dispatch:
   push:
-    tags: ['v0.*.*-beta']
+    tags: ['v0.*.*-beta', 'v0.*.*-beta.*']
 
 permissions:
   contents: read
@@ -24,7 +24,9 @@ jobs:
           [[ "$value" =~ ^(0\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)$ ]]
           name=${BASH_REMATCH[1]}
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "$GITHUB_REF_NAME" = "v$name-beta"
+            tag="v$name-beta"
+            suffix=${GITHUB_REF_NAME#"$tag"}
+            [[ -z "$suffix" || "$suffix" =~ ^\.[1-9][0-9]*$ ]]
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "Nyanim bêta $value · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -44,3 +46,53 @@ jobs:
     uses: ./.github/workflows/build-mobile.yml
     with:
       version: ${{ needs.version.outputs.name }}
+
+  publish:
+    name: Publier les quatre archives
+    if: github.ref_type == 'tag'
+    needs: [version, macos, windows, mobile]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Nyanim-${{ env.VERSION }}-*.zip
+          merge-multiple: true
+          skip-decompress: true
+      - name: Contrôler les archives et calculer les empreintes
+        run: |
+          for platform in macOS Windows-x64 Android-arm64 iOS-non-signe; do
+            unzip -tq "Nyanim-$VERSION-$platform.zip"
+          done
+          files=(Nyanim-*.zip)
+          test "${#files[@]}" -eq 4
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+      - name: GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber Nyanim-*.zip SHA256SUMS.txt
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+              --title "Nyanim ${GITHUB_REF_NAME#v}" --notes 'macOS Apple Silicon · Windows x64 · Android ARM64 · iOS non signé (Xcode requis). Sur Android, la signature de test peut changer. Désinstaller efface les données locales.' \
+              Nyanim-*.zip SHA256SUMS.txt
+          fi
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+      - name: GitHub Packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          files=()
+          for file in Nyanim-*.zip; do files+=("$file:application/zip"); done
+          oras push "ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}" \
+            --artifact-type application/vnd.nyanim.distribution.v1 \
+            --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" \
+            "${files[@]}" SHA256SUMS.txt:text/plain
