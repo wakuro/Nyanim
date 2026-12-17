@@ -1,0 +1,83 @@
+name: Build mobile
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/lib/**'
+      - 'app/assets/**'
+      - 'app/ios/**'
+      - 'app/android/**'
+      - 'app/pubspec.*'
+      - '.github/workflows/build-mobile.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: app
+
+env:
+  VERSION: '1.0.2'
+  BUILD_NUMBER: ${{ github.run_number }}
+
+jobs:
+  android:
+    name: Nyanim Android ARM64 (test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2.23.0
+        with:
+          flutter-version: '3.47.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: dart run build_runner build
+      - name: Compiler et contrôler l’APK de test
+        run: |
+          flutter build apk --no-pub --release --target-platform android-arm64 --build-name="$VERSION" --build-number="$BUILD_NUMBER"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'
+          unzip -t "$apk" assets/flutter_assets/assets/branding/guest.webp lib/arm64-v8a/libmpv.so
+          cp "$apk" "$RUNNER_TEMP/Nyanim-$VERSION-Android-arm64.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/Nyanim-${{ env.VERSION }}-Android-arm64.apk
+          archive: false
+          if-no-files-found: error
+
+  ios:
+    name: Nyanim iOS (compilation sans signature)
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2.23.0
+        with:
+          flutter-version: '3.47.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: dart run build_runner build
+      - name: Vérifier la compilation iPhone et les ressources de la galerie
+        run: |
+          flutter build ios --release --no-codesign --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER"
+          bundle=build/ios/iphoneos/Runner.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$bundle/Info.plist")" = Nyanim
+          test -s "$bundle/Frameworks/App.framework/flutter_assets/assets/branding/guest.webp"
