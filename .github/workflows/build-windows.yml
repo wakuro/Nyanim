@@ -1,6 +1,8 @@
 name: Build Windows
 
 on:
+  push:
+    branches: ['ci/windows-*']
   workflow_call:
     inputs:
       version:
@@ -15,7 +17,7 @@ jobs:
     name: Nyanim Windows x64 (Release)
     runs-on: windows-2025
     env:
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ inputs.version || 'diagnostic' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
@@ -47,18 +49,31 @@ jobs:
           flutter-version: '3.47.4'
           channel: stable
           cache: true
+      - name: Installer les dépendances Flutter
+        working-directory: app
+        run: flutter pub get --enforce-lockfile
+      - name: Générer le code Dart
+        working-directory: app
+        run: dart run build_runner build
+      - name: Tester le moteur de lecture Windows
+        working-directory: app
+        run: |
+          $env:NYANIM_TEST_RUNTIME = $env:NYANIM_STREAMER_DIR
+          flutter test --no-pub -r expanded test/data/local_torrent_engine_test.dart 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows.log"
       - name: Compiler Nyanim
         working-directory: app
-        shell: pwsh
+        run: flutter build windows --release --no-pub 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/windows.log"
+      - name: Résumer les erreurs Windows
+        if: failure()
         run: |
-          flutter pub get --enforce-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dart run build_runner build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:NYANIM_TEST_RUNTIME = $env:NYANIM_STREAMER_DIR
-          flutter test --no-pub test/data/local_torrent_engine_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter build windows --release --no-pub
+          $log = "$env:RUNNER_TEMP/windows.log"
+          if (Test-Path $log) {
+            Get-Content $log | Select-String 'error|exception|failed|impossible|expected:|actual:|\[E\]' -Context 0,2 |
+              Select-Object -First 6 | ForEach-Object {
+                $msg = ($_.ToString() -replace '[\r\n]+', ' ' -replace '%','%25')
+                Write-Output "::error::$msg"
+              }
+          }
       - name: Contrôler et archiver le build de test
         working-directory: app
         shell: pwsh
