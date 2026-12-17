@@ -17,7 +17,7 @@ from anima.core.exceptions import AuthenticationError, PermissionDeniedError
 from anima.core.logging import user_id_var
 from anima.core.security import TokenService, TokenType
 from anima.models.user import User, UserPreferences
-from anima.services.auth_service import AuthService, DeviceInfo
+from anima.services.auth_service import AuthService, DeviceInfo, require_active_session
 from anima.services.cache import CacheService
 from anima.services.ratelimit import RateLimiter
 from anima.services.sync_service import SyncService
@@ -94,22 +94,7 @@ async def get_current_user(
 
     payload = tokens.decode(credentials.credentials, expected_type=TokenType.ACCESS)
 
-    redis: Redis = request.app.state.redis
-    # Révocation immédiate : le seul point où l'on renonce au « sans état »,
-    # et seulement pour la durée de vie résiduelle du jeton (15 min au plus).
-    #
-    # Une borne temporelle, pas une liste de `jti` : le serveur ne connaît pas
-    # les identifiants des jetons d'accès en circulation — ils sont sans état,
-    # c'est tout leur intérêt. La liste noire par `jti` qui existait ici ne
-    # pouvait donc jamais être alimentée : vérifié, la clé était lue à chaque
-    # requête et écrite nulle part. « Déconnecter tous les appareils » laissait
-    # ainsi les jetons d'accès valides un quart d'heure de plus.
-    scopes = [f"jwt:revoked_before:user:{payload.subject}"]
-    if payload.device_id is not None:
-        scopes.append(f"jwt:revoked_before:dev:{payload.device_id}")
-    for raw in await redis.mget(scopes):
-        if raw is not None and payload.issued_at < int(raw):
-            raise AuthenticationError("Cette session a été fermée. Veuillez vous reconnecter.")
+    await require_active_session(request.app.state.redis, payload)
 
     user = await session.get(User, payload.subject)
     if user is None or not user.is_active:

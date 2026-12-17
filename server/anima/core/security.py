@@ -92,7 +92,7 @@ class TokenPayload:
     device_id: uuid.UUID | None
     is_admin: bool
     expires_at: int
-    issued_at: int
+    issued_at: float
     #: Identifiant de famille : partagé par toute la chaîne de rafraîchissement
     #: d'un même appareil. Sert à révoquer d'un coup une lignée compromise.
     family_id: uuid.UUID | None = None
@@ -217,7 +217,9 @@ class TokenService:
             "sub": str(subject),
             "iss": self._settings.jwt_issuer,
             "aud": self._settings.jwt_audience,
-            "iat": int(now.timestamp()),
+            # Deux connexions séparées par une déconnexion peuvent partager
+            # la même seconde. NumericDate autorise la partie fractionnaire.
+            "iat": now.timestamp(),
             "nbf": int(now.timestamp()),
             "exp": int(expires.timestamp()),
             "jti": str(jti),
@@ -314,7 +316,7 @@ class TokenService:
             device_id=uuid.UUID(claims["did"]) if claims.get("did") else None,
             is_admin=bool(claims.get("adm", False)),
             expires_at=int(claims["exp"]),
-            issued_at=int(claims["iat"]),
+            issued_at=float(claims["iat"]),
             family_id=uuid.UUID(claims["fam"]) if claims.get("fam") else None,
             raw=claims,
         )

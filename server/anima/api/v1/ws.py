@@ -39,9 +39,10 @@ from anima.core.config import Settings
 from anima.core.exceptions import AuthenticationError
 from anima.core.logging import get_logger
 from anima.core.metrics import ws_active_connections
-from anima.core.security import TokenService, TokenType
+from anima.core.security import TokenPayload, TokenService, TokenType
 from anima.models.user import User
 from anima.schemas.sync import SyncPushMessage
+from anima.services.auth_service import require_active_session
 from anima.services.realtime import SyncBroadcaster
 from anima.services.sync_service import SyncService
 
@@ -94,6 +95,7 @@ async def sync_socket(
 
     try:
         payload = tokens.decode(token, expected_type=TokenType.ACCESS)
+        await require_active_session(redis, payload)
     except AuthenticationError:
         await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Jeton invalide")
         return
@@ -140,8 +142,8 @@ async def sync_socket(
         )
 
         async with broadcaster.subscribe(user_id) as stream:
-            pump = asyncio.create_task(_pump(websocket, stream, device_id))
-            heartbeat = asyncio.create_task(_heartbeat(websocket, interval, lease))
+            pump = asyncio.create_task(_pump(websocket, stream, payload))
+            heartbeat = asyncio.create_task(_heartbeat(websocket, interval, lease, payload))
             reader = asyncio.create_task(_read_client(websocket))
             tasks = {pump, heartbeat, reader}
             try:
@@ -153,6 +155,8 @@ async def sync_socket(
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
+    except AuthenticationError:
+        await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Session terminée")
     except WebSocketDisconnect:
         pass
     except Exception as exc:
@@ -168,7 +172,13 @@ async def sync_socket(
             log.warning("ws.release_failed", user_id=str(user_id))
 
 
-async def _pump(websocket: WebSocket, stream: object, device_id: object) -> None:
+async def _check_access(redis: Redis, payload: TokenPayload) -> None:
+    if utcnow().timestamp() >= payload.expires_at:
+        raise AuthenticationError("Jeton expiré.")
+    await require_active_session(redis, payload)
+
+
+async def _pump(websocket: WebSocket, stream: object, payload: TokenPayload) -> None:
     """Relaie les deltas Redis vers le client, sans lui renvoyer son écho."""
     async for raw in stream:  # type: ignore[attr-defined]
         try:
@@ -177,13 +187,17 @@ async def _pump(websocket: WebSocket, stream: object, device_id: object) -> None
             continue
         # L'appareil émetteur a déjà l'information : la lui renvoyer le
         # ferait réappliquer sa propre écriture, avec un risque de boucle.
-        if device_id is not None and message.origin_device_id == device_id:
+        if payload.device_id is not None and message.origin_device_id == payload.device_id:
             continue
+        await _check_access(websocket.app.state.redis, payload)
         await websocket.send_text(message.model_dump_json())
 
 
 async def _heartbeat(
-    websocket: WebSocket, interval: int, lease: tuple[Redis, str, str, int, int]
+    websocket: WebSocket,
+    interval: int,
+    lease: tuple[Redis, str, str, int, int],
+    payload: TokenPayload,
 ) -> None:
     """Ping applicatif.
 
@@ -193,6 +207,7 @@ async def _heartbeat(
     """
     while True:
         await asyncio.sleep(interval)
+        await _check_access(lease[0], payload)
         if not await _claim(*lease, renew=True):
             return
         await websocket.send_json({"type": "ping", "at": utcnow().isoformat()})

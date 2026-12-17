@@ -181,6 +181,14 @@ Le [protocole de synchronisation](contracts/sync-protocol.md) permet de retrouve
 le suivi et les plugins sur les appareils connectés au même compte.
 Les API personnelles de lecture se configurent dans l’application.
 
+Le test `tests/integration/test_portable_endpoint.py::test_new_account_resumes_on_another_device`
+exerce l’inscription, les préférences, la reprise à 12 min 34 s et les plugins
+sur deux sessions HTTP avec PostgreSQL et Redis. Il vérifie aussi l’isolation
+des comptes, la déconnexion d’un appareil, une reconnexion dans la même
+seconde et la déconnexion globale. Le canal temps réel contrôle la révocation
+à l’ouverture, avant chaque notification et lors du renouvellement du bail.
+Le test utilise des clients simulés, sans hébergement public.
+
 ---
 
 ## Fonctionnement du serveur et de son catalogue facultatif

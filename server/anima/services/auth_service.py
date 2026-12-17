@@ -18,6 +18,7 @@ from anima.core.config import Settings
 from anima.core.exceptions import AuthenticationError, ConflictError, TokenReuseError
 from anima.core.logging import get_logger
 from anima.core.security import (
+    TokenPayload,
     TokenService,
     TokenType,
     hash_password,
@@ -48,6 +49,16 @@ class DeviceInfo:
     app_version: str | None = None
     user_agent: str | None = None
     ip_address: str | None = None
+
+
+async def require_active_session(redis: Redis, payload: TokenPayload) -> None:
+    """Même borne de révocation pour HTTP et les abonnements de synchronisation."""
+    scopes = [f"jwt:revoked_before:user:{payload.subject}"]
+    if payload.device_id is not None:
+        scopes.append(f"jwt:revoked_before:dev:{payload.device_id}")
+    for raw in await redis.mget(scopes):
+        if raw is not None and payload.issued_at <= float(raw):
+            raise AuthenticationError("Cette session a été fermée. Veuillez vous reconnecter.")
 
 
 class AuthService:
@@ -250,7 +261,7 @@ class AuthService:
             return
         await self._redis.set(
             f"jwt:revoked_before:{scope}",
-            str(int(utcnow().timestamp())),
+            str(utcnow().timestamp()),
             ex=self._settings.access_token_ttl_seconds + 60,
         )
 

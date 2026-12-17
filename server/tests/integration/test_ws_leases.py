@@ -43,6 +43,7 @@ async def test_subscription_does_not_exhaust_the_command_pool(
 
 async def test_socket_closed_even_if_redis_cleanup_fails(settings: Any) -> None:
     redis = AsyncMock()
+    redis.mget.return_value = [None]
     redis.zrem.side_effect = RedisConnectionError("offline")
     socket = AsyncMock()
     tokens = Mock()
@@ -53,6 +54,21 @@ async def test_socket_closed_even_if_redis_cleanup_fails(settings: Any) -> None:
     socket.accept.side_effect = WebSocketDisconnect()
     await ws.sync_socket(socket, token="test")
     socket.close.assert_awaited_once()
+
+
+async def test_revoked_socket_cannot_subscribe(
+    redis: Any, settings: Any, token_service: Any
+) -> None:
+    user_id = uuid.uuid4()
+    token = token_service.create_access_token(subject=user_id)
+    await redis.set(f"jwt:revoked_before:user:{user_id}", "4102444800")
+    socket = AsyncMock()
+    socket.app.state = SimpleNamespace(
+        settings=settings, redis=redis, token_service=token_service, session_factory=Mock()
+    )
+    await ws.sync_socket(socket, token=token.token)
+    socket.accept.assert_not_awaited()
+    assert socket.close.await_args.kwargs["code"] == ws.WS_CLOSE_UNAUTHORIZED
 
 
 async def test_bad_frame_does_not_interrupt_reader() -> None:

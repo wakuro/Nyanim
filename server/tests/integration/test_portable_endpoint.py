@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -9,6 +10,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
+from freezegun import freeze_time
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, text
 from sqlalchemy.engine import Connection
@@ -64,6 +66,58 @@ async def clients(
     await session.commit()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client, headers, devices
+
+
+async def test_new_account_resumes_on_another_device(clients: Any) -> None:
+    with freeze_time(utcnow().replace(microsecond=100000), real_asyncio=True) as clock:
+        await _account_journey(clients, clock)
+
+
+async def _account_journey(clients: Any, clock: Any) -> None:
+    client, (_, _, other), _ = clients
+    credentials = {"email": "viewer@example.org", "password": "mon exemple de test"}
+    mobile = {"X-Device-Install-Id": "phone", "X-Device-Platform": "android"}
+    created = await client.post("/api/auth/register", json=credentials, headers=mobile)
+    assert created.status_code == 201
+    assert created.json()["needs_onboarding"]
+    tokens = created.json()["tokens"]
+    phone = {"Authorization": f"Bearer {tokens['access_token']}"}
+    setup = await client.post(
+        "/api/onboarding/preferences", headers=phone, json={"preferred_langs": ["vf", "vostfr"]}
+    )
+    assert setup.status_code == 200 and setup.json()["onboarding_completed"]
+    payload = {
+        "device_id": tokens["device_id"],
+        "anime_states": [STATE],
+        "episode_progress": [PROGRESS],
+        "plugins": [PLUGIN],
+    }
+    assert (await client.post(POST, headers=phone, json=payload)).status_code == 200
+    desktop = {"X-Device-Install-Id": "desktop", "X-Device-Platform": "macos"}
+    login = await client.post("/api/auth/login", json=credentials, headers=desktop)
+    assert login.status_code == 200 and not login.json()["needs_onboarding"]
+    second = login.json()["tokens"]
+    assert second["device_id"] != tokens["device_id"]
+    mac = {"Authorization": f"Bearer {second['access_token']}"}
+    prefs = (await client.get("/api/onboarding/status", headers=mac)).json()
+    assert prefs["preferred_langs"] == ["vf", "vostfr"]
+    changes = (await client.get(GET, headers=mac)).json()["changes"]
+    assert changes["episode_progress"][0]["progress_seconds"] == 754
+    assert changes["plugins"][0]["id"] == "nyaa"
+    assert not (await client.get(GET, headers=other)).json()["changes"]["episode_progress"]
+    clock.tick(timedelta(milliseconds=100))
+    logout = await client.post("/api/auth/logout", json={"refresh_token": tokens["refresh_token"]})
+    assert logout.status_code == 204
+    assert (await client.get(GET, headers=phone)).status_code == 401
+    assert (await client.get(GET, headers=mac)).status_code == 200
+    clock.tick(timedelta(milliseconds=100))
+    again = await client.post("/api/auth/login", json=credentials, headers=mobile)
+    fresh = {"Authorization": f"Bearer {again.json()['tokens']['access_token']}"}
+    assert (await client.get(GET, headers=fresh)).status_code == 200
+    assert (await client.get(GET, headers=phone)).status_code == 401
+    assert (await client.post("/api/auth/logout-all", headers=fresh)).status_code == 204
+    assert (await client.get(GET, headers=mac)).status_code == 401
+    assert (await client.get(GET, headers=fresh)).status_code == 401
 
 
 async def test_protection_isolation_and_atomic_validation(clients: Any, settings: Any) -> None:
