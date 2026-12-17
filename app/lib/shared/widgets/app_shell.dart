@@ -166,8 +166,8 @@ class _AppShellState extends ConsumerState<AppShell> {
       if (!mounted) return;
       if (ref.read(authStateProvider)) {
         unawaited(ref.read(playbackCacheProvider).preload());
-        ref.listenManual(titleIndexProvider, (_, _) {});
       }
+      ref.listenManual(titleIndexProvider, (_, _) {});
       final posters = <String>{};
       ref.listenManual(simulcastProvider.select((state) => state.valueOrNull), (
         _,

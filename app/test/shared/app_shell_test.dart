@@ -94,6 +94,7 @@ void main() {
     Widget content = const SizedBox.shrink(),
     _Catalog? catalog,
     bool guest = false,
+    Map<String, AnimeCard> Function()? localCards,
     List<Override> overrides = const [],
   }) async {
     tester.view.devicePixelRatio = 1;
@@ -139,6 +140,9 @@ void main() {
           syncSchedulerProvider.overrideWithValue(scheduler),
           syncStatusProvider.overrideWith((_) => sync.stream),
           menuStatesProvider.overrideWith((_) => Stream.value({})),
+          browseIndexProvider.overrideWith(
+            (_) => Stream.value(localCards?.call() ?? const {}),
+          ),
           ...overrides,
         ],
         child: MaterialApp.router(
@@ -172,6 +176,27 @@ void main() {
     await tester.tap(find.text('Se déconnecter'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'un invité prépare la recherche dès l’accueil, avant la première frappe',
+    (t) async {
+      var reads = 0;
+      await shell(
+        t,
+        width: 390,
+        guest: true,
+        location: '/home',
+        localCards: () {
+          reads++;
+          return const {};
+        },
+      );
+      expect(reads, 1);
+      router.go('/library');
+      await t.pumpAndSettle();
+      expect(reads, 1);
+    },
+  );
 
   testWidgets(
     'sur téléphone en invité, le Planning réutilise le préchargement de l’accueil',
@@ -216,7 +241,6 @@ void main() {
         overrides: [
           authStateProvider.overrideWithValue(true),
           settingsRepositoryProvider.overrideWithValue(_Settings()),
-          browseIndexProvider.overrideWith((_) => Stream.value(const {})),
         ],
       );
       expect(catalog.reads, 1);
@@ -298,7 +322,6 @@ void main() {
         overrides: [
           authStateProvider.overrideWithValue(true),
           settingsRepositoryProvider.overrideWithValue(_Settings()),
-          browseIndexProvider.overrideWith((_) => Stream.value(const {})),
         ],
       );
       expect(find.byType(SimulcastScreen), findsNothing);
@@ -320,18 +343,18 @@ void main() {
         overrides: [
           authStateProvider.overrideWithValue(true),
           settingsRepositoryProvider.overrideWithValue(_Settings()),
-          browseIndexProvider.overrideWith((_) {
-            reads++;
-            return Stream.value(const {
-              'a': AnimeCard(
-                id: 'a',
-                canonicalTitle: 'Pokémon',
-                kind: 'tv',
-                status: 'finished',
-              ),
-            });
-          }),
         ],
+        localCards: () {
+          reads++;
+          return const {
+            'a': AnimeCard(
+              id: 'a',
+              canonicalTitle: 'Pokémon',
+              kind: 'tv',
+              status: 'finished',
+            ),
+          };
+        },
       );
       expect(reads, 1);
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -354,7 +377,6 @@ void main() {
         overrides: [
           authStateProvider.overrideWithValue(true),
           settingsRepositoryProvider.overrideWithValue(settings),
-          browseIndexProvider.overrideWith((_) => Stream.value(const {})),
         ],
         content: Builder(
           builder: (context) => Center(
