@@ -13,6 +13,7 @@ import '../../domain/series.dart';
 import '../../domain/entities/continue_watching.dart';
 import '../../domain/repositories/catalog_repository.dart';
 import '../../shared/widgets/app_shell.dart';
+import '../../shared/widgets/nyanim_loading.dart';
 import '../../shared/widgets/nyanim_state.dart';
 import '../../shared/widgets/media/poster_card.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
@@ -74,16 +75,10 @@ class HomeScreen extends ConsumerWidget {
         ref.watch(nextEpisodesProvider).valueOrNull ??
         const <ContinueWatchingItem>[];
     final phone = AppShell.isPhone(context);
-    final sections =
-        ordered.isNotEmpty &&
-            (phone ||
-                (ref.watch(heroTasteProvider)?.loved.isNotEmpty ?? false) &&
-                    !ordered.any((s) => s.key == 'for_you'))
-        ? [
-            ref.watch(forYouProvider),
-            ...ordered.where((s) => s.key != 'for_you'),
-          ]
-        : ordered;
+    final sections = [
+      ref.watch(phone ? forYouProvider : desktopForYouProvider),
+      ...ordered.where((s) => s.key != 'for_you'),
+    ];
     final hero = phone
         ? ref.watch(visibleGalleryProvider)
         : ref.watch(heroItemsProvider);
@@ -144,7 +139,8 @@ class HomeScreen extends ConsumerWidget {
       ref.invalidate(homeRefreshProvider);
     }
 
-    if (!sections.any((s) => s.items.isNotEmpty) &&
+    if (hero.isEmpty &&
+        !sections.any((s) => s.items.isNotEmpty) &&
         continueItems.isEmpty &&
         nextItems.isEmpty) {
       return _ColdStart(
@@ -167,9 +163,6 @@ class HomeScreen extends ConsumerWidget {
                 valueListenable: ref.watch(appearanceControllerProvider),
                 builder: (context, appearance, _) => HeroCarousel(
                   items: hero,
-                  onSelected: phone
-                      ? ref.read(visibleGalleryProvider.notifier).select
-                      : null,
                   onPosterError: (url) => ref
                       .read(galleryFailuresProvider.notifier)
                       .update((failed) => {...failed, url}),
@@ -283,7 +276,7 @@ class _SectionRail extends ConsumerWidget {
         : RankedPoster.posterWidth;
     final items = ranked
         ? section.items.take(RankedPoster.count).toList()
-        : section.items.take(20).toList();
+        : section.items.take(discoveryLimit).toList();
 
     return HomeRail(
       title: section.title,
@@ -343,17 +336,7 @@ class _ColdStart extends StatelessWidget {
           sliver: SliverFillRemaining(
             hasScrollBody: false,
             child: loading
-                ? Center(
-                    child: Semantics(
-                      header: true,
-                      liveRegion: true,
-                      child: Text(
-                        'Premier chargement du catalogue…',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                    ),
-                  )
+                ? const NyanimLoading('Premier chargement du catalogue…')
                 : NyanimState(
                     title: failed
                         ? 'Catalogue indisponible'

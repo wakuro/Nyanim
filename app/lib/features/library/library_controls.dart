@@ -241,7 +241,9 @@ class _KindTabs extends ConsumerWidget {
             child: ClayTappable(
               onTap: () => ref.read(libraryKindProvider.notifier).state = kind,
               hoverLift: 0,
-              builder: (context, hovered, pressed) => Container(
+              builder: (context, hovered, pressed) => AnimatedContainer(
+                duration: Motion.duration(context, Motion.fast),
+                curve: Motion.standard,
                 constraints: const BoxConstraints(minHeight: 48, minWidth: 44),
                 decoration: BoxDecoration(
                   border: Border(
@@ -315,7 +317,7 @@ class _LibraryMenu<T> extends StatelessWidget {
       color: p.surfaceHigh,
       initialValue: (value,),
       onSelected: (choice) => onChanged(choice.$1),
-      popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+      popUpAnimationStyle: Motion.reduced(context)
           ? AnimationStyle.noAnimation
           : null,
       itemBuilder: (context) => [

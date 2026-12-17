@@ -62,9 +62,7 @@ class AmbientBackdrop extends StatelessWidget {
           if (imageUrl != null && imageOpacity > 0)
             RepaintBoundary(
               child: AnimatedSwitcher(
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : Motion.slow,
+                duration: Motion.duration(context, Motion.slow),
                 switchInCurve: Motion.standard,
                 child: ImageFiltered(
                   key: ValueKey(imageUrl),
@@ -73,6 +71,8 @@ class AmbientBackdrop extends StatelessWidget {
                     opacity: imageOpacity,
                     child: CachedNetworkImage(
                       imageUrl: imageUrl,
+                      fadeInDuration: Motion.duration(context, Motion.fast),
+                      fadeOutDuration: Duration.zero,
                       fit: BoxFit.cover,
                       alignment: Alignment.topCenter,
                       // Cette couche est floutée à sigma 90 : le détail

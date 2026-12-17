@@ -13,7 +13,7 @@ import '../../core/platform/window_mode.dart';
 import '../../core/result.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/local/local_torrent_engine.dart';
-import '../../data/sources/local_catalog.dart';
+import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../domain/repositories/sync_repository.dart';
@@ -22,6 +22,8 @@ import '../../shared/widgets/clay/clay_button.dart';
 import '../../shared/widgets/clay/clay_progress.dart';
 import '../../shared/widgets/clay/clay_surface.dart';
 import '../catalog/catalog_controller.dart';
+import '../home/home_controller.dart';
+import 'playback_next.dart';
 import 'player_controller.dart';
 import 'playback_recovery.dart';
 import 'skip_segments.dart';
@@ -150,9 +152,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   bool get _completed => _completedAt != null;
   Future<void>? _completionWrite;
   bool _dismissed = false;
-  bool _atEnd = false;
+  bool _declined = false;
+  List<ContinueWatchingItem>? _initialRail;
   bool get _canSuggest =>
-      _completed && !_dismissed && (_atEnd || _session.player.state.playing);
+      _active && _completed && !_dismissed && _session.player.state.playing;
   int _sourceGeneration = 0;
   int _requestedStartAt = 0;
   double? _requestedPosition;
@@ -215,9 +218,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     super.dispose();
   }
 
-  void _endPlayback() {
+  void _endPlayback({bool persist = true}) {
     if (_leaving) return;
-    _persistProgress(completed: false);
+    if (persist) _persistProgress(completed: false);
     _leaving = true;
     _watchTime.stop();
     unawaited(_completionSub?.cancel());
@@ -279,7 +282,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         !_completed &&
         (ending || _checkpoint.finished(completed, _lastKnownDuration));
     if (finishedNow) {
-      ref.invalidate(similarPremiereProvider(animeId));
+      final similar = similarPremiereProvider(animeId);
+      if (ref.exists(similar)) ref.invalidate(similar);
       setState(() => _completedAt = DateTime.now().toUtc());
     }
     final position = _checkpoint.seconds;
@@ -300,7 +304,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       ),
     );
 
-    if (finishedNow) _completionWrite = write;
+    if (_completed) _completionWrite = write;
     // Même cumul à chaque sauvegarde, sans les pauses ni les changements de source.
     _sync.pushWatchSession(
       clientSessionId: session.clientSessionId,
@@ -509,7 +513,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _watchTime.stop();
         _persistProgress(completed: true);
         if (_checkpoint.finished(true, _lastKnownDuration)) {
-          setState(() => _atEnd = true);
+          unawaited(_finishAndGo('/home', persisted: true));
         }
       }
     });
@@ -622,6 +626,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         cancelled: _cancelled.future,
         open: () async {
           try {
+            // À figer avant la première image, jamais à partir des écritures
+            // de progression de cette séance, même si la source change.
+            if (widget.animeId != null) {
+              _initialRail ??= List.unmodifiable(
+                ref.read(nextEpisodesProvider).asData?.value ?? const [],
+              );
+            }
             await _session.open(
               url,
               startAt: startAt,
@@ -912,19 +923,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
-  Future<void> _finishAndGo(String route) async {
+  Future<void> _finishAndGo(String route, {bool persisted = false}) async {
     if (!_active) return;
-    _endPlayback();
+    _endPlayback(persist: !persisted);
     try {
       await _completionWrite;
     } finally {
-      if (mounted) context.go(route);
+      if (mounted) {
+        if (route == '/home' && ref.exists(homeRefreshProvider)) {
+          ref.invalidate(homeRefreshProvider);
+        }
+        context.go(route);
+      }
     }
   }
 
-  void _playPremiere(Premiere next) {
+  void _playPremiere(PlaybackSuggestion next) {
     if (!_active ||
         !_canSuggest ||
+        (_declined && next.kind != SuggestionKind.similar) ||
         _sourcesOpen ||
         _menuOpen ||
         ModalRoute.of(context)?.isCurrent != true) {
@@ -1098,6 +1115,38 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   // ── Rendu ─────────────────────────────────────────────────────────────
 
+  PlaybackSuggestion? _suggestion(
+    String id,
+    PlaybackSuggestion? next,
+    List<ContinueWatchingItem> rail,
+  ) {
+    if (!_declined) {
+      if (next != null) return next;
+      final title = followingTitle(
+        _initialRail ?? const [],
+        rail,
+        id,
+        widget.episodeId,
+      );
+      if (title != null) {
+        return (
+          card: title.toCard(),
+          episodeId: title.episodeId,
+          label: title.label,
+          kind: SuggestionKind.rail,
+        );
+      }
+    }
+    final similar = ref.watch(similarPremiereProvider(id)).asData?.value;
+    if (similar == null) return null;
+    return (
+      card: similar.card,
+      episodeId: similar.episodeId,
+      label: similar.card.isMovie ? 'Film' : 'Épisode 1',
+      kind: SuggestionKind.similar,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !_completed && !(_sourcesOpen && _opened) && context.canPop(),
@@ -1122,9 +1171,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final session = ref.watch(playerSessionProvider(widget.episodeId));
 
     final animeId = widget.animeId;
-    final premiere = animeId != null && _currentSource != null && !_dismissed
-        ? ref.watch(similarPremiereProvider(animeId)).asData?.value
-        : null;
+    final rail = animeId == null
+        ? const <ContinueWatchingItem>[]
+        : ref.watch(nextEpisodesProvider).asData?.value ??
+              const <ContinueWatchingItem>[];
     final detail = animeId == null
         ? null
         : ref.watch(animeDetailProvider(animeId)).valueOrNull;
@@ -1137,6 +1187,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       });
     final index = episodes.indexWhere((e) => e.id == widget.episodeId);
     final episode = index < 0 ? null : episodes[index];
+    final suggest = _currentSource != null && !_dismissed && _active;
+    final next = suggest && !_declined && detail != null && episode != null
+        ? ref.watch(nextEpisodeProvider((detail, episode)))
+        : null;
+    final premiere = suggest && animeId != null
+        ? _suggestion(animeId, next, rail)
+        : null;
+    final autoplay =
+        premiere != null &&
+        premiere.kind != SuggestionKind.similar &&
+        ref.watch(autoplayProvider).asData?.value == true;
     final episodeTitle = episode?.titleFr ?? episode?.title;
     final cachedTitle = animeId != null && publicWork(animeId)
         ? ref.watch(cachedCardProvider(animeId)).valueOrNull?.titleFr
@@ -1435,10 +1496,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                         top: Space.sm,
                                       ),
                                       child: PremiereCard(
-                                        card: premiere.card,
+                                        key: ValueKey((
+                                          premiere.episodeId,
+                                          premiere.kind,
+                                          autoplay,
+                                        )),
+                                        suggestion: premiere,
+                                        autoplay: autoplay,
                                         onPlay: () => _playPremiere(premiere),
-                                        onCancel: () =>
-                                            setState(() => _dismissed = true),
+                                        onCancel: () => setState(() {
+                                          if (premiere.kind ==
+                                              SuggestionKind.similar) {
+                                            _dismissed = true;
+                                          } else {
+                                            _declined = true;
+                                          }
+                                        }),
                                       ),
                                     ),
                                 ],

@@ -18,6 +18,7 @@ import '../../features/taste/taste_settings_screen.dart';
 import '../../features/simulcast/simulcast_screen.dart';
 import '../../shared/widgets/app_shell.dart';
 import '../di/providers.dart';
+import '../theme/clay_tokens.dart';
 
 final entryRouteProvider = Provider<String>((_) => '/home');
 
@@ -157,17 +158,17 @@ Page<void> _shellPage(BuildContext context, GoRouterState state, Widget child) {
   if (Theme.of(context).platform == TargetPlatform.iOS) {
     return MaterialPage<void>(key: state.pageKey, child: child);
   }
+  final duration = Motion.duration(context, Motion.instant);
   return CustomTransitionPage(
     key: state.pageKey,
-    transitionDuration: const Duration(milliseconds: 100),
-    reverseTransitionDuration: const Duration(milliseconds: 90),
+    transitionDuration: duration,
+    reverseTransitionDuration: duration,
     child: child,
     transitionsBuilder: (context, animation, _, child) =>
-        MediaQuery.disableAnimationsOf(context) ||
-            MediaQuery.accessibleNavigationOf(context)
+        Motion.reduced(context)
         ? child
         : FadeTransition(
-            opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+            opacity: animation.drive(CurveTween(curve: Motion.standard)),
             child: child,
           ),
   );

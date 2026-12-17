@@ -131,6 +131,7 @@ class _ClayScrubBarState extends State<ClayScrubBar> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final expanded = _hovered || _dragFraction != null;
+    final duration = Motion.duration(context, Motion.fast);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -175,7 +176,7 @@ class _ClayScrubBarState extends State<ClayScrubBar> {
                   // son contenu et rétrécit donc avec la progression.
                   AnimatedContainer(
                     key: ClayScrubBar.railKey,
-                    duration: Motion.fast,
+                    duration: duration,
                     width: constraints.maxWidth,
                     height: expanded ? widget.height * 1.4 : widget.height,
                     decoration: BoxDecoration(
@@ -229,7 +230,7 @@ class _ClayScrubBarState extends State<ClayScrubBar> {
                   Positioned(
                     left: constraints.maxWidth * _fraction - _thumbSize / 2,
                     child: AnimatedScale(
-                      duration: Motion.fast,
+                      duration: duration,
                       scale: expanded ? 1 : 0,
                       child: Container(
                         key: ClayScrubBar.thumbKey,

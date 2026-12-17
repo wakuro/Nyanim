@@ -83,11 +83,18 @@ void main() {
   test('libmpv décode la vidéo en VOSTFR puis bascule en VF', () async {
     MediaKit.ensureInitialized();
     var media = mpvFilm!;
-    if (_runtime != null && _mobile != null) {
-      final engine = LocalTorrentEngine(nativeLibrary: _mobile);
+    if (_runtime case final runtime?) {
+      final engine = _mobile == null
+          ? LocalTorrentEngine(runtimeDirectory: Directory(runtime))
+          : LocalTorrentEngine(nativeLibrary: _mobile);
       addTearDown(engine.dispose);
       final magnet = await _seed(jsonEncode(media));
-      final result = await engine.prepare(magnet, season: 1, episode: 1);
+      final result = await engine.prepare(
+        magnet,
+        season: 1,
+        episode: 1,
+        position: 1 / 6,
+      );
       expect(result.errorOrNull, isNull);
       media = result.valueOrNull!.url;
     }

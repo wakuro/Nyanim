@@ -46,6 +46,15 @@ final _technical = _pattern(
 final _season = _pattern(
   r'\b(?:s(?:eason|aison)?\s*(\d{1,2})|(\d{1,2})(?:(?:st|nd|rd|th)\s+season|(?:re|[eè]me|e)\s+saison))(?=\b|e\d)',
 );
+final _compactEpisode = _pattern(r'\b(\d{1,2})x(\d{1,4})(?=v\d+\b|\b)');
+final _doubleNumber = _pattern(
+  r'^(\s*[-–—]?\s*(?:e(?:p(?:isode)?)?\s*)?\d{1,5}(?:v\d+)?)\s*[\[(]\s*(?:ep?\s*)?(\d{1,5})\s*[\])]\s*[\[(]?\s*$',
+);
+final _titleSeparator = RegExp(r'\s+[|/]\s+');
+final _synonyms = RegExp(r'\(([^()]+)\)');
+final _restrictedTag = _pattern(
+  r'[\[(]\s*(?:part(?:ie)?|cour|ova|oav|special|extras?|(?:s\d{1,2})?ep?\d+|\d{1,5}\s*[-–—~]\s*\d{1,5})(?=\b|\d)',
+);
 final _tvSuffix = _pattern(r'\s*\(TV\)\s*$');
 String _baseTitle(String name) => name
     .trim()
@@ -74,6 +83,8 @@ class _Release {
     required this.group,
     required this.fromUploader,
     required this.season,
+    required this.part,
+    required this.alsoAbsolute,
     required this.first,
     required this.last,
     required this.year,
@@ -89,7 +100,7 @@ class _Release {
   final String raw, title, hash, tags;
   final String? group, viewId;
   final bool fromUploader;
-  final int? season, first, last, year;
+  final int? season, part, first, last, alsoAbsolute, year;
   final int seeders, leechers, size;
   final Set<String> aliases;
   // Les références suivent la durée de vie du flux qui les a fournies.
@@ -147,17 +158,28 @@ class _Release {
         .replaceAll(RegExp(r'(?<!\d)\.|\.(?!\d)'), ' ');
     // Couper les tags avant de lire les chiffres : ni résolution, ni codec,
     // ni saison citée dans un synonyme ne désignent l'épisode.
+    final tagStart = _technical.firstMatch(body)?.start ?? body.length;
     final head = body
-        .substring(0, _technical.firstMatch(body)?.start ?? body.length)
+        .substring(0, tagStart)
+        .replaceAllMapped(_compactEpisode, (m) => 'S${m[1]}E${m[2]}')
         .replaceFirst(_pattern(r'\s+v\d+\s*\[?\s*$'), '')
         .replaceFirst(_pattern(r'\s+-\s+film\s*\[?\s*$'), '');
     final marker = _season.firstMatch(head);
     final season = int.tryParse(marker?[1] ?? marker?[2] ?? '');
     var tail = marker == null ? head : ' ${head.substring(marker.end)}';
+    final part = marker == null ? null : _part.firstMatch(tail);
+    if (part != null) {
+      if (_key(tail.substring(0, part.start)).isNotEmpty) return null;
+      tail = ' ${tail.substring(part.end)}';
+    }
     final seasonDate = marker == null ? null : _year.firstMatch(tail);
     if (seasonDate != null) {
       tail = tail.replaceRange(seasonDate.start, seasonDate.end, ' ');
     }
+    // S02E10 (35) donne deux contraintes. Le second numéro ne doit jamais
+    // remplacer le premier, même si la numérotation absolue est indisponible.
+    final dual = marker == null ? null : _doubleNumber.firstMatch(tail);
+    if (dual != null) tail = dual[1]!;
     final number = _number
         .allMatches(tail)
         .where(
@@ -169,6 +191,7 @@ class _Release {
         .lastOrNull;
     final first = int.tryParse(number?[1] ?? '');
     final last = int.tryParse(number?[3] ?? '');
+    if (part != null && first == null) return null;
     if (number?[2] != null && int.parse(number![2]!) != season) return null;
     if (last != null && (first == null || first >= last)) return null;
     if (marker != null || number != null) {
@@ -207,23 +230,34 @@ class _Release {
     if (alias != null) title = title.substring(0, alias.start);
     title = title.trim();
     if (_key(title).isEmpty) return null;
-    final tags = '${prefix?[2] ?? ''} ${body.substring(head.length)}'
+    final tags = '${prefix?[2] ?? ''} ${body.substring(tagStart)}'
         .toLowerCase();
+    if (_restrictedTag.hasMatch(tags)) return null;
     final aliases = {
       _key(title),
+      if (_titleSeparator.hasMatch(title))
+        for (final name in title.split(_titleSeparator)) _key(name),
       if (year != null) _key('$title $year'),
       if (alias != null && _key(alias[1]!) != 'tv') _key(alias[1]!),
     };
-    // Le dernier bloc Tsundere-Raws contient aussi les titres romaji.
-    final synonyms = RegExp(r'\(([^()]*)\)\s*$')
-        .firstMatch(tags.replaceAll(_pattern(r'\(tv\)'), ''))?[1];
-    if (synonyms != null) {
-      for (final name in synonyms.split(',')) {
+    // Une empreinte ou un tag peut suivre la liste des titres Tsundere-Raws.
+    final blocks = tags.replaceAll(_pattern(r'\(tv\)'), '');
+    for (final block in _synonyms.allMatches(blocks)) {
+      final names = block[1]!;
+      if (!names.contains(',') &&
+          blocks.substring(block.end).trim().isNotEmpty) {
+        continue;
+      }
+      for (final name in names.split(',')) {
         if (_technical.hasMatch(name)) continue;
         final hint = _season.firstMatch(name);
-        if (hint == null || int.parse(hint[1] ?? hint[2]!) == season) {
-          aliases.add(_key(name.substring(0, hint?.start ?? name.length)));
+        if (hint != null &&
+            (int.parse(hint[1] ?? hint[2]!) != season ||
+                name.substring(hint.end).trim().isNotEmpty)) {
+          continue;
         }
+        final key = _key(name.substring(0, hint?.start ?? name.length));
+        if (key.isNotEmpty) aliases.add(key);
       }
     }
     return _Release(
@@ -236,6 +270,8 @@ class _Release {
       first: first,
       last: last,
       season: season,
+      part: part == null ? null : int.parse(part[1] ?? part[2]!),
+      alsoAbsolute: dual == null ? null : int.parse(dual[2]!),
       year: year,
       tags: tags,
       aliases: aliases,
@@ -260,6 +296,7 @@ class _Release {
       return season == null && first == null;
     }
     if (season != null && season != targetSeason) return false;
+    if (alsoAbsolute != null && alsoAbsolute != absolute) return false;
     if (first == null) return season != null && season! > 0 && episode > 0;
     final wanted = season == null ? absolute : episode;
     return wanted != null && wanted >= first! && wanted <= (last ?? first!);

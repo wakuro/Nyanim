@@ -194,7 +194,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   Widget build(BuildContext context) {
     final sections = ref.watch(homeSectionsProvider).valueOrNull;
     final section = keyName == galleryDiscoveries
-        ? ref.watch(forYouProvider)
+        ? ref.watch(
+            AppShell.isPhone(context) ? forYouProvider : desktopForYouProvider,
+          )
         : sections?.where((s) => s.key == keyName).firstOrNull ??
               (sections == null
                   ? widget.initial
@@ -327,7 +329,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
                               icon: const Icon(Icons.refresh),
                               label: const Text('Réessayer'),
                             )
-                          : const CircularProgressIndicator(),
+                          : const NyanimLoading('Chargement…', inline: true),
                     ),
                   ),
                 const SliverToBoxAdapter(child: SizedBox(height: Space.xxxl)),

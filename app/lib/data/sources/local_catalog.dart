@@ -40,6 +40,7 @@ import 'source_accounts.dart';
 
 part 'catalog_enrichment.dart';
 part 'availability.dart';
+part 'release_updates.dart';
 part 'version_cache.dart';
 part 'viewing.dart';
 
@@ -119,6 +120,11 @@ class LocalCatalog
   // Cette correspondance ne sort pas de la session de lecture locale.
   final _routes = <(String, String), ({String episode, String origin})>{};
   int _revision = 0;
+  Future<void>? _releaseScan;
+
+  Future<void> refreshReleases() =>
+      _releaseScan ??= _scanReleases(_revision)
+          .whenComplete(() => _releaseScan = null);
   final _checks = Pool(4);
   final _checking = <(String, String), Future<void>>{};
 
@@ -178,7 +184,7 @@ class LocalCatalog
   Stream<List<ContinueWatchingItem>> watchNextEpisodes() {
     final db = store.db;
     final updates = db.customSelect(
-      'SELECT 1',
+      'SELECT 1 AS next_progress',
       readsFrom: {
         db.cachedHomeSections,
         db.cachedEpisodes,
@@ -187,7 +193,35 @@ class LocalCatalog
         db.sourcePlugins,
       },
     );
-    return _withExpiry(updates.watch()).asyncMap((_) => _nextEpisodes());
+    // Une preuve peut arriver pendant une recherche lente. Relire alors les
+    // seules données locales, sans relancer la recherche qui vient de l'écrire.
+    return Stream.multi((out) {
+      var generation = 0;
+      Future<void> publish(bool checkSources) async {
+        final request = ++generation;
+        try {
+          final items = await _nextEpisodes(checkSources: checkSources);
+          if (request == generation && !out.isClosed) out.add(items);
+        } catch (error, stack) {
+          if (request == generation && !out.isClosed) {
+            out.addError(error, stack);
+          }
+        }
+      }
+
+      final proofs = db
+          .customSelect('SELECT 1 AS next_proofs', readsFrom: {db.vostfrProofs})
+          .watch()
+          .skip(1)
+          .listen((_) => publish(false), onError: out.addError);
+      final changes = _withExpiry(
+        updates.watch(),
+      ).listen((_) => publish(true), onError: out.addError, onDone: out.close);
+      out.onCancel = () async {
+        generation++;
+        await Future.wait([proofs.cancel(), changes.cancel()]);
+      };
+    });
   }
 
   Future<({List<AnimeCard> items, bool hasNext})> categoryPage(

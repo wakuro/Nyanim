@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show HttpDate;
 
 import 'package:anima/core/di/providers.dart';
 import 'package:anima/data/local/daos/catalog_cache_dao.dart';
@@ -9,6 +10,7 @@ import 'package:anima/data/sources/local_catalog.dart';
 import 'package:anima/data/sources/nyaa.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/episode.dart';
+import 'package:anima/domain/entities/simulcast_entry.dart';
 import 'package:anima/domain/entities/user.dart';
 import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
@@ -141,7 +143,7 @@ void main() {
     expect(taste.disliked.single.id, 'anilist:3');
     expect(await (catalog as LocalCatalog).confirmedIds(), isEmpty);
   });
-  LocalCatalog desktop() {
+  LocalCatalog desktop({NyaaClient? client}) {
     final base = app.read(catalogRepositoryProvider) as LocalCatalog;
     return LocalCatalog(
       profileKey: base.profileKey,
@@ -149,7 +151,7 @@ void main() {
       store: base.store,
       accounts: base.accounts,
       metadata: metadata,
-      nyaa: nyaa,
+      nyaa: client ?? nyaa,
       settings: base.settings,
       sync: base.sync,
       localPlayback: true,
@@ -1146,7 +1148,7 @@ void main() {
   test(
     'À suivre vérifie le 11 chez les autres groupes, sans sauter au 12',
     () async {
-      final catalog = app.read(catalogRepositoryProvider) as LocalCatalog;
+      final catalog = desktop();
       final now = DateTime.now().toUtc();
       when(() => metadata.home()).thenAnswer(
         (_) async => [
@@ -1176,11 +1178,13 @@ void main() {
       await watch(10, true);
       var kind = 'vf';
       var pack = false;
+      var packLookups = 0;
       when(() => metadata.numbering(any())).thenAnswer((_) async => null);
       when(() => nyaa.sources(any(), any(), any(), numbering: null))
           .thenAnswer((inv) async {
             final ep = inv.positionalArguments[1] as Episode;
             expect(ep.episodeNumber, 11);
+            if (pack) packLookups++;
             return EpisodeSources(
               episodeId: ep.id,
               defaultSource: EpisodeSource(
@@ -1203,7 +1207,30 @@ void main() {
       expect(await catalog.watchNextEpisodes().first, isEmpty);
       kind = 'vostfr';
       pack = true;
-      expect(await catalog.watchNextEpisodes().first, isEmpty);
+      final pending = StreamIterator(catalog.watchNextEpisodes());
+      addTearDown(pending.cancel);
+      expect(
+        await pending.moveNext().timeout(const Duration(seconds: 3)),
+        isTrue,
+      );
+      expect(pending.current, isEmpty);
+      await db
+          .into(db.vostfrProofs)
+          .insert(
+            VostfrProof(
+              animeId: 'anilist:3',
+              episodeId: '',
+              source: 'nyaa',
+              checkedAt: now,
+            ),
+          );
+      expect(
+        await pending.moveNext().timeout(const Duration(seconds: 3)),
+        isTrue,
+      );
+      expect(pending.current, isEmpty);
+      await pending.cancel();
+      expect(packLookups, 1);
       pack = false;
       expect(
         (await catalog.watchNextEpisodes().first).single.episodeNumber,
@@ -1694,6 +1721,206 @@ void main() {
     await app.read(homeRefreshProvider.future);
     verify(() => metadata.home()).called(1);
     verify(() => nyaa.available(any(), any())).called(1);
+  });
+  test(
+    'À suivre réagit à une preuve exacte, sans écriture du catalogue',
+    () async {
+      final catalog = desktop();
+      final now = DateTime.now().toUtc();
+      await catalog.cache.replaceHomeSections([
+        HomeSection(
+          key: '_airings',
+          title: 'Diffusions',
+          items: [card],
+          episodeNumbers: {card.id: 2},
+          airedAt: {card.id: now},
+        ),
+      ]);
+      await db.episodeProgressDao.upsert(
+        EpisodeProgressTableCompanion.insert(
+          episodeId: episode.id,
+          animeId: card.id,
+          updatedAt: now,
+          isCompleted: const Value(true),
+        ),
+      );
+      final stream = StreamIterator(catalog.watchNextEpisodes());
+      addTearDown(stream.cancel);
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, isEmpty);
+      await db
+          .into(db.vostfrProofs)
+          .insert(
+            VostfrProof(
+              animeId: card.id,
+              episodeId: '${card.id}:s1:e2',
+              source: 'nyaa',
+              checkedAt: now,
+            ),
+          );
+      expect(
+        await stream.moveNext().timeout(const Duration(seconds: 3)),
+        isTrue,
+      );
+      expect(stream.current.single.episodeNumber, 2);
+    },
+  );
+  test(
+    'une actualisation lente conserve la sortie RSS et le calendrier avancé',
+    () async {
+      const work = AnimeCard(
+        id: 'anilist:1',
+        canonicalTitle: 'Exemple',
+        kind: 'tv',
+        status: 'releasing',
+      );
+      final now = DateTime.now().toUtc();
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response<String>(
+                requestOptions: options,
+                statusCode: 200,
+                data:
+                    '''<rss xmlns:n="https://nyaa.si/xmlns/nyaa"><channel>
+        <item><title>Exemple S01E02 VOSTFR 1080p</title><n:infoHash>${'a' * 40}</n:infoHash><pubDate>${HttpDate.format(now)}</pubDate></item>
+        </channel></rss>''',
+              ),
+            );
+          },
+        ),
+      );
+      final catalog = desktop(client: NyaaClient(dio));
+      final started = Completer<void>();
+      final response = Completer<List<HomeSection>>();
+      when(metadata.home).thenAnswer((_) {
+        started.complete();
+        return response.future;
+      });
+      when(metadata.schedule).thenAnswer(
+        (_) async => [
+          SimulcastEntry(anime: work, episodeNumber: 2, airsAt: now),
+        ],
+      );
+      final full = catalog.refreshHome();
+      await started.future.timeout(const Duration(seconds: 3));
+      await catalog.refreshReleases();
+      response.complete([
+        HomeSection(
+          key: 'latest_episodes',
+          title: 'Sorties',
+          items: [work],
+          episodeNumbers: {work.id: 1},
+          airedAt: {work.id: now.subtract(const Duration(days: 7))},
+        ),
+      ]);
+      await full;
+      final sections = await catalog.cache.watchHomeSections().first;
+      for (final key in ['_airings', 'latest_episodes']) {
+        expect(
+          sections
+              .where((s) => s.key == key)
+              .firstOrNull
+              ?.episodeNumbers[work.id],
+          2,
+          reason: key,
+        );
+      }
+    },
+  );
+
+  test('la veille RSS rattrape le planning et réveille les deux rangées en une requête', () async {
+    const work = AnimeCard(
+      id: 'anilist:1',
+      canonicalTitle: 'Exemple',
+      kind: 'tv',
+      status: 'releasing',
+      episodeCount: 12,
+    );
+    final now = DateTime.now().toUtc();
+    final dio = Dio();
+    final requests = <Uri>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          requests.add(options.uri);
+          handler.resolve(
+            Response<String>(
+              requestOptions: options,
+              statusCode: 200,
+              data:
+                  '''
+      <rss xmlns:n="https://nyaa.si/xmlns/nyaa"><channel>
+        <item><title>Exemple S01E02 VOSTFR 1080p</title><n:infoHash>${'a' * 40}</n:infoHash><pubDate>${HttpDate.format(now)}</pubDate></item>
+        <item><title>Exemple S01E03 VOSTFR 720p</title><n:infoHash>${'b' * 40}</n:infoHash><pubDate>${HttpDate.format(now)}</pubDate></item>
+      </channel></rss>''',
+            ),
+          );
+        },
+      ),
+    );
+    final catalog = desktop(client: NyaaClient(dio));
+    when(metadata.schedule).thenAnswer(
+      (_) async => [
+        SimulcastEntry(
+          anime: work,
+          episodeNumber: 2,
+          airsAt: now.subtract(const Duration(minutes: 10)),
+        ),
+        SimulcastEntry(
+          anime: work,
+          episodeNumber: 3,
+          airsAt: now.add(const Duration(days: 1)),
+        ),
+      ],
+    );
+    await catalog.cache.replaceHomeSections([
+      HomeSection(
+        key: '_airings',
+        title: 'Diffusions',
+        items: [work],
+        episodeNumbers: {work.id: 1},
+        airedAt: {work.id: now.subtract(const Duration(days: 7))},
+      ),
+    ]);
+    await db.episodeProgressDao.upsert(
+      EpisodeProgressTableCompanion.insert(
+        episodeId: episode.id,
+        animeId: work.id,
+        updatedAt: now,
+        isCompleted: const Value(true),
+      ),
+    );
+    final next = catalog.watchNextEpisodes().firstWhere(
+      (rows) => rows.isNotEmpty,
+    );
+    final latest = catalog.watchHomeSections().firstWhere(
+      (rows) => rows.isNotEmpty,
+    );
+    await Future.wait([catalog.refreshReleases(), catalog.refreshReleases()]);
+    expect(requests.single.query, 'page=rss&c=1_0&u=Tsundere-Raws');
+    expect(
+      (await next.timeout(const Duration(seconds: 3))).single.episodeNumber,
+      2,
+    );
+    expect(
+      (await latest.timeout(const Duration(seconds: 3)))
+          .single
+          .episodeNumbers[work.id],
+      2,
+    );
+    expect(
+      (await db.select(db.vostfrProofs).get()).single.episodeId,
+      '${work.id}:s1:e2',
+    );
+    verifyNever(metadata.home);
+    verify(metadata.schedule).called(1);
+    await catalog.store.save(SourcePlugin.nyaa().change(enabled: false));
+    await catalog.refreshReleases();
+    expect(await catalog.watchNextEpisodes().first, isEmpty);
+    expect(await catalog.watchHomeSections().first, isEmpty);
   });
   test('une publication après ouverture réveille À suivre et Derniers épisodes sans rouvrir l’accueil', () async {
     final catalog = desktop();

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -92,7 +95,11 @@ test('prépare et sert des plages locales, puis quitte à la fermeture du parent
 });
 
 test('un pack reste désélectionné au choix, puis sert des épisodes simultanés et signés', { timeout: 20000 }, async (t) => {
-  const { helper, exited, endpoint, seeder, lines } = await startDesktop(t, { STREAMER_IDLE_MS: '1500' });
+  const temp = await mkdtemp(join(tmpdir(), 'nyanim-empty-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const { helper, exited, endpoint, seeder, lines } = await startDesktop(t, {
+    STREAMER_IDLE_MS: '1500', TMPDIR: temp, TEMP: temp, TMP: temp,
+  });
   const length = 64 * 1024;
   const files = ['note.txt', 'Season 2/E05.mkv', 'Season 2/E06.mkv', 'Season 2/OP.mkv', 'Season 1/E05.mkv']
     .map((name, i) => Object.assign(Buffer.alloc(length, i + 1), { name }));
@@ -126,6 +133,10 @@ test('un pack reste désélectionné au choix, puis sert des épisodes simultan�
   }
   // Le compteur « uploaded » inclut aussi les métadonnées du torrent.
   assert.equal(requested.size, 0);
+  // Sur un stockage neuf, même un gros pack ne doit pas ouvrir chacun
+  // de ses fichiers pour vérifier les pièces avant de proposer les choix.
+  const session = (await readdir(temp)).find((dir) => dir.startsWith('nyanim-torrents-'));
+  assert.deepEqual(await readdir(join(temp, session)), []);
   const results = await Promise.all([
     prepare({ season: 2, episode: 5, absolute: 17, seasonStart: 5 }, '|2|5|17||5'),
     prepare({ fileIndex: 2 }, '||||2'),

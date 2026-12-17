@@ -21,6 +21,7 @@ import '../../shared/widgets/clay/clay_progress.dart';
 import '../../shared/widgets/clay/clay_tappable.dart';
 import '../../shared/widgets/media/poster_card.dart';
 import '../../shared/widgets/media/smart_image.dart';
+import '../../shared/widgets/nyanim_loading.dart';
 import '../../shared/widgets/nyanim_state.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
 import '../catalog/catalog_controller.dart';
@@ -206,13 +207,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           ),
         );
       }
-      return AmbientBackdrop(
-        tone: p.brand,
-        child: const Center(
-          child: CircularProgressIndicator(
-            semanticsLabel: 'Chargement de la bibliothèque',
-          ),
-        ),
+      return const _LibraryWelcome(
+        child: NyanimLoading('Chargement de la bibliothèque'),
       );
     }
     final states = library.requireValue.where((s) => !s.isDeleted).toList();
@@ -275,6 +271,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final missing = actifs.any((entry) => entry.card == null);
     final loadingCards = cards.isLoading || metadata.isLoading;
     final cardError = cards.hasError || metadata.hasError;
+    final waitingForCards = missing && loadingCards && !cardError;
     void clearFilters() {
       _clearFilters(ref);
       if (phone) setState(() => _searching = false);
@@ -349,11 +346,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           },
                   ),
                 if (missing || cardError) ...[
-                  if (loadingCards && !cardError) ...[
+                  if (waitingForCards) ...[
                     const SizedBox(height: Space.md),
-                    Text(
+                    const NyanimLoading(
                       'Récupération des titres et affiches…',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      inline: true,
                     ),
                   ] else ...[
                     const SizedBox(height: Space.md),
@@ -378,7 +375,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
           ),
         ),
-        if (visibles.isEmpty)
+        if (visibles.isEmpty && !waitingForCards)
           SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: gutter),
@@ -392,7 +389,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               ),
             ),
           )
-        else if (phone && !tools && filtre == WatchStatus.watching)
+        else if (visibles.isNotEmpty &&
+            phone &&
+            !tools &&
+            filtre == WatchStatus.watching)
           SliverToBoxAdapter(
             child: _Collections(
               entries: visibles,
@@ -400,7 +400,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               onFavorite: (id) => _actions.write(ref, id, add: false),
             ),
           )
-        else
+        else if (visibles.isNotEmpty)
           SliverPadding(
             padding: EdgeInsets.fromLTRB(gutter, 0, gutter, Space.xxxl),
             sliver: _LibraryGrid(

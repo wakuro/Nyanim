@@ -50,9 +50,14 @@ class Motion {
   /// Retour tactile immédiat (enfoncement d'un bouton).
   static const Duration instant = Duration(milliseconds: 90);
 
-  static AnimationStyle dialog(BuildContext context) =>
+  static bool reduced(BuildContext context) =>
       MediaQuery.disableAnimationsOf(context) ||
-          MediaQuery.accessibleNavigationOf(context)
+      MediaQuery.accessibleNavigationOf(context);
+
+  static Duration duration(BuildContext context, Duration value) =>
+      reduced(context) ? Duration.zero : value;
+
+  static AnimationStyle dialog(BuildContext context) => reduced(context)
       ? AnimationStyle.noAnimation
       : const AnimationStyle(duration: instant, reverseDuration: instant);
 
@@ -64,6 +69,8 @@ class Motion {
 
   /// Mouvement de scène : carrousel, ouverture de fiche.
   static const Duration slow = Duration(milliseconds: 620);
+
+  static const Duration breath = Duration(milliseconds: 1450);
 
   /// Rotation automatique du carrousel géant.
   static const Duration carousel = Duration(seconds: 9);

@@ -96,7 +96,7 @@ class _MediaRailState extends State<MediaRail> {
       0.0,
       _controller.position.maxScrollExtent,
     );
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (Motion.reduced(context)) {
       _controller.jumpTo(target);
       return;
     }
@@ -230,9 +230,7 @@ class _Arrow extends StatelessWidget {
       child: IgnorePointer(
         ignoring: !visible,
         child: AnimatedOpacity(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : Motion.fast,
+          duration: Motion.duration(context, Motion.fast),
           opacity: visible ? 1 : 0,
           child: Container(
             width: Space.gutter + Space.xl,

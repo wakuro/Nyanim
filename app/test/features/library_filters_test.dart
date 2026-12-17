@@ -308,5 +308,7 @@ void main() {
       find.bySemanticsLabel('Chargement de la bibliothèque'),
       findsOneWidget,
     );
+    expect(find.text('Chargement de la bibliothèque'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 }

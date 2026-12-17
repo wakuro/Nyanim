@@ -57,8 +57,7 @@ class _PosterCardState extends State<PosterCard> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final tone = _tone(p, widget.card.colorHex);
-    final reduced = MediaQuery.disableAnimationsOf(context);
-    final fade = reduced ? Duration.zero : Motion.fast;
+    final fade = Motion.duration(context, Motion.fast);
     final radius = widget.compact ? Radii.rSm : Radii.rMd;
 
     // Chaque affiche est isolée dans sa propre couche : sans cela, le survol
@@ -285,9 +284,7 @@ class _HoverScrim extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedOpacity(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : Motion.fast,
+      duration: Motion.duration(context, Motion.fast),
       opacity: visible ? 1 : 0,
       child: DecoratedBox(
         decoration: BoxDecoration(

@@ -7,11 +7,15 @@ import 'package:anima/core/router/app_router.dart';
 import 'package:anima/core/theme/app_theme.dart';
 import 'package:anima/data/local/local_torrent_engine.dart';
 import 'package:anima/domain/entities/anime.dart';
+import 'package:anima/domain/entities/continue_watching.dart';
 import 'package:anima/domain/entities/episode.dart';
+import 'package:anima/domain/entities/user.dart';
 import 'package:anima/domain/entities/user_anime_state.dart';
 import 'package:anima/domain/repositories/catalog_repository.dart';
+import 'package:anima/domain/repositories/settings_repository.dart';
 import 'package:anima/domain/repositories/sync_repository.dart';
 import 'package:anima/features/catalog/catalog_controller.dart';
+import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/player/player_controller.dart';
 import 'package:anima/features/player/player_screen.dart';
 import 'package:anima/features/player/skip_segments.dart';
@@ -27,6 +31,8 @@ class _Catalog extends Mock implements CatalogRepository {}
 
 class _Sync extends Mock implements SyncRepository {}
 
+class _Settings extends Mock implements SettingsRepository {}
+
 class _Session extends Mock implements PlayerSession {}
 
 class _Player extends Mock implements Player {}
@@ -39,6 +45,13 @@ void main() {
   for (final action in [
     'retour',
     'automatique',
+    'économie de données',
+    'suite non confirmée',
+    'à suivre',
+    'ajout tardif',
+    'refus du rail',
+    'similaire manuel',
+    'fin avant décompte',
     'annuler',
     'reculer',
     'pause',
@@ -89,6 +102,37 @@ void main() {
       final player = _Player();
       final streams = _Streams();
       final sync = _Sync();
+      final settings = _Settings();
+      when(settings.getPreferences).thenAnswer(
+        (_) async =>
+            Result.ok(Preferences(dataSaver: action == 'économie de données')),
+      );
+      final hasNext = [
+        'automatique',
+        'économie de données',
+        'suite non confirmée',
+        'annuler',
+        'fin avant décompte',
+        'pause',
+        'reculer',
+      ].contains(action);
+      final inRail = [
+        'automatique',
+        'à suivre',
+        'refus du rail',
+      ].contains(action);
+      final rail = StreamController<List<ContinueWatchingItem>>.broadcast();
+      addTearDown(rail.close);
+      ContinueWatchingItem item(String id) => ContinueWatchingItem(
+        animeId: id == 'episode' ? 'anime' : id,
+        animeTitle: id,
+        episodeId: id,
+        seasonNumber: 1,
+        episodeNumber: 1,
+        progressSeconds: 0,
+        updatedAt: DateTime.utc(2026),
+      );
+      var refreshes = 0;
       final saved = <UserEpisodeProgress>[];
       final write = Completer<void>();
       if (action != 'retour') write.complete();
@@ -204,10 +248,18 @@ void main() {
             catalogRepositoryProvider.overrideWithValue(catalog),
             localTorrentFactoryProvider.overrideWithValue(() => null),
             syncRepositoryProvider.overrideWithValue(sync),
+            settingsRepositoryProvider.overrideWithValue(settings),
+            nextEpisodesProvider.overrideWith((_) async* {
+              yield [if (inRail) item('episode'), item('Titre du rail')];
+              yield* rail.stream;
+            }),
+            homeRefreshProvider.overrideWith((_) async {
+              refreshes++;
+            }),
             episodeProgressProvider('episode')
                 .overrideWith((_) => Stream.value(null)),
             animeDetailProvider('anime').overrideWith(
-              (_) => mobile
+              (_) => mobile || hasNext
                   ? const Anime(
                       id: 'anime',
                       canonicalTitle: 'Série',
@@ -222,8 +274,30 @@ void main() {
                         Episode(id: 'suite', seasonNumber: 1, episodeNumber: 2),
                       ],
                     )
-                  : Completer<Anime>().future,
+                  : const Anime(
+                      id: 'anime',
+                      canonicalTitle: 'Série',
+                      kind: 'tv',
+                      status: 'finished',
+                      episodes: [
+                        Episode(
+                          id: 'episode',
+                          seasonNumber: 1,
+                          episodeNumber: 1,
+                        ),
+                      ],
+                    ),
             ),
+            if (hasNext)
+              episodeSourcesProvider('suite').overrideWith(
+                (_) => EpisodeSources(
+                  episodeId: 'suite',
+                  totalSources: 1,
+                  defaultSource: action == 'suite non confirmée'
+                      ? null
+                      : source,
+                ),
+              ),
             if (mobile) ...[
               episodeSourcesProvider('suite')
                   .overrideWith((_) => Completer<EpisodeSources>().future),
@@ -355,6 +429,18 @@ void main() {
         return;
       }
       if (action == 'suggestion retirée') available = false;
+      rail.add([
+        if (action == 'ajout tardif') item('episode'),
+        item('Titre du rail'),
+      ]);
+      await t.pump();
+      final container = ProviderScope.containerOf(
+        t.element(find.byType(PlayerScreen)),
+      );
+      final refresh = container.listen(homeRefreshProvider, (_, _) {});
+      addTearDown(refresh.close);
+      await t.pump();
+      expect(refreshes, 1);
       at(85);
       await t.pump();
       if (action == 'fin sans chapitre') {
@@ -365,11 +451,31 @@ void main() {
       await t.pump();
       await t.pump();
       expect(saved.single.isCompleted, isTrue);
-      final suggested = action == 'suggestion retirée'
-          ? findsNothing
-          : findsOneWidget;
-      expect(find.text('Autre série'), suggested);
-      expect(find.text('Lecture dans 15 s'), suggested);
+      final confirmed = hasNext && action != 'suite non confirmée';
+      final suggestsRail = inRail && !confirmed;
+      final suggestsSimilar =
+          !confirmed &&
+          !suggestsRail &&
+          action != 'suggestion retirée' &&
+          action != 'fin sans chapitre';
+      expect(
+        find.text('Autre série'),
+        suggestsSimilar ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Titre du rail'),
+        suggestsRail ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('S01 · É02'),
+        confirmed ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Lecture dans 15 s'),
+        (confirmed || suggestsRail) && action != 'économie de données'
+            ? findsOneWidget
+            : findsNothing,
+      );
       switch (action) {
         case 'reculer':
           at(40);
@@ -386,31 +492,51 @@ void main() {
         case 'retour système':
           await t.binding.handlePopRoute();
         case 'annuler':
+        case 'refus du rail':
           await t.tap(find.text('Annuler'));
+          await t.pumpAndSettle();
+          expect(find.text('Autre série'), findsOneWidget);
+          expect(find.textContaining('Lecture dans'), findsNothing);
+          await t.pump(const Duration(seconds: 16));
+          expect(find.byType(PlayerScreen), findsOneWidget);
           at(99);
           ends.add(true);
+        case 'fin avant décompte':
+          at(99);
+          ends.add(true);
+        case 'fin sans chapitre':
+          break;
         case 'automatique':
+        case 'à suivre':
           await t.pump(const Duration(seconds: 14));
           expect(find.text('Lecture dans 1 s'), findsOneWidget);
           await t.pump(const Duration(seconds: 1));
         default:
+          await t.pump(const Duration(seconds: 16));
           await t.tap(find.text('Lire maintenant'));
       }
       await t.pump();
       await t.pump(const Duration(seconds: 16));
       await t.pumpAndSettle();
-      if (action.startsWith('retour')) {
+      if (action.startsWith('retour') ||
+          [
+            'annuler',
+            'refus du rail',
+            'fin sans chapitre',
+            'fin avant décompte',
+          ].contains(action)) {
         expect(find.text('Accueil'), findsOneWidget);
-      } else if ([
-        'annuler',
-        'reculer',
-        'pause',
-        'suggestion retirée',
-      ].contains(action)) {
+        expect(refreshes, 2);
+      } else if (['reculer', 'pause', 'suggestion retirée'].contains(action)) {
         expect(find.byType(PlayerScreen), findsOneWidget);
         expect(find.text('Autre série'), findsNothing);
       } else {
-        expect(find.text('Lecture de autre:s1:e1'), findsOneWidget);
+        final target = confirmed
+            ? 'suite'
+            : suggestsRail
+            ? 'Titre du rail'
+            : 'autre:s1:e1';
+        expect(find.text('Lecture de $target'), findsOneWidget);
       }
       expect(saved.every((p) => p.isCompleted), isTrue);
       await t.pumpWidget(const SizedBox());
@@ -515,6 +641,7 @@ void main() {
                 () => remote ? null : engine,
               ),
               catalogRepositoryProvider.overrideWithValue(catalog),
+              nextEpisodesProvider.overrideWith((_) => Stream.value([])),
               syncRepositoryProvider.overrideWithValue(_Sync()),
               playerSessionProvider('episode').overrideWithValue(session),
               episodeSourcesProvider('episode').overrideWith((_) => sources),
@@ -760,6 +887,7 @@ void main() {
                 ),
               ),
               playerSessionProvider('episode').overrideWithValue(session),
+              nextEpisodesProvider.overrideWith((_) => Stream.value([])),
               catalogRepositoryProvider.overrideWithValue(catalog),
               syncRepositoryProvider.overrideWithValue(sync),
             ],

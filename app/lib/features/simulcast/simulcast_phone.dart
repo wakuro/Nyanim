@@ -63,7 +63,10 @@ class _PhonePlanning extends StatelessWidget {
                   today: today,
                   active: active,
                   compact: true,
-                  counts: {for (final d in days) d: byDay[d]!.length},
+                  counts: {
+                    for (final d in days)
+                      d: loading && byDay[d]!.isEmpty ? null : byDay[d]!.length,
+                  },
                   onSelect: onSelect,
                 ),
                 Semantics(

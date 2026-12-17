@@ -363,6 +363,33 @@ void main() {
   });
 
   testWidgets(
+    'Une semaine partielle garde les sorties et indique les jours en attente',
+    (t) async {
+      final partial = const AsyncLoading<List<SimulcastEntry>>()
+          .copyWithPrevious(AsyncData([_uneSortieParJour()[2]]));
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            simulcastScreenProvider.overrideWith((_) => partial),
+            menuStatesProvider.overrideWith((_) => const Stream.empty()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: const Scaffold(body: SimulcastScreen()),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text(_card('a0').displayTitle), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('aucun épisode')), findsNothing);
+      expect(find.text('…'), findsNWidgets(6));
+      await t.tap(_carte(1));
+      await t.pumpAndSettle();
+      expect(find.text('Chargement du planning…'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'compte seulement la semaine et ne publie pas une heure conventionnelle',
     (tester) async {
       final depot = _Depot();

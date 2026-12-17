@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/entities/anime.dart';
 import '../../shared/widgets/media/poster_card.dart';
 import '../../shared/widgets/media/smart_image.dart';
+import '../../shared/widgets/nyanim_loading.dart';
 import '../catalog/menus/anime_menu.dart';
 import '../catalog/catalog_controller.dart';
 
@@ -99,10 +100,13 @@ class SearchResultTile extends ConsumerWidget {
                 ),
               ),
               const SizedBox(width: Space.xs),
-              Icon(
-                failed ? Icons.refresh_rounded : Icons.chevron_right_rounded,
-                color: p.textMid,
-              ),
+              if (opening)
+                const WaitingCat.brief(width: 24)
+              else
+                Icon(
+                  failed ? Icons.refresh_rounded : Icons.chevron_right_rounded,
+                  color: p.textMid,
+                ),
             ],
           ),
         ),

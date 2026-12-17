@@ -133,6 +133,21 @@ void main() {
   });
 
   testWidgets(
+    'Le catalogue encore en vol reste signalé après les premiers résultats',
+    (t) async {
+      final catalog = Completer<Result<List<AnimeCard>, AppFailure>>();
+      when(() => depot.search('Nana')).thenAnswer((_) => catalog.future);
+      await _ouvrir(t, depot);
+      await _chercher(t, 'Nana');
+      expect(find.text('Nana le film').hitTestable(), findsOneWidget);
+      expect(find.text('Recherche en cours…'), findsOneWidget);
+      catalog.complete(const Result.ok([]));
+      await t.pumpAndSettle();
+      expect(find.text('Recherche en cours…'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'téléphone : une lettre affiche déjà le cache sans lancer le réseau',
     (t) async {
       t.view.devicePixelRatio = 1;

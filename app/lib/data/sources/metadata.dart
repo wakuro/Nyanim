@@ -16,6 +16,7 @@ import '../../domain/entities/simulcast_entry.dart';
 import '../../domain/repositories/catalog_repository.dart';
 
 part 'artwork.dart';
+part 'artwork_choices.dart';
 part 'logo_quality.dart';
 part 'season_index.dart';
 part 'tmdb_identity.dart';
@@ -113,6 +114,23 @@ class MetadataClient {
     cacheable: (art) => art.verified,
   );
   final _pages = Pool(3);
+  final _galleries = _Recent<(String, int?, String?), _Gallery>(48);
+
+  /// Galerie du sélecteur local. Aucune préférence de profil dans le cache.
+  Future<List<AnimeArtwork>> artworkChoices(
+    String id, {
+    bool? movie,
+    String? episodeId,
+  }) async {
+    try {
+      return await _choices(id, movie, episodeId);
+    } on Exception {
+      return const [];
+    } on TypeError {
+      return const [];
+    }
+  }
+
   final _identities = _Recent<String, _Identity>(192);
   final _matches = _Recent<(int, String), _Match?>(
     128,

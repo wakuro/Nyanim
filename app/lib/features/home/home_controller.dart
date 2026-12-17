@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +16,8 @@ import '../../domain/entities/continue_watching.dart';
 import '../../domain/entities/episode.dart';
 import '../../domain/entities/user_anime_state.dart';
 import '../../domain/repositories/catalog_repository.dart';
+
+part 'home_recommendations.dart';
 
 /// Sections de l'accueil **telles que persistées en local**.
 ///
@@ -51,7 +54,14 @@ final releaseUpdatesProvider = Provider<void>((ref) {
     }
   }
 
-  final timer = Timer.periodic(const Duration(minutes: 5), (_) => refresh());
+  var scanning = false;
+  final timer = Timer.periodic(const Duration(minutes: 1), (tick) {
+    if (tick.tick % 5 == 0) return refresh();
+    final repo = ref.read(homeRepositoryProvider);
+    if (repo is! LocalCatalog || scanning) return;
+    scanning = true;
+    repo.refreshReleases().whenComplete(() => scanning = false).ignore();
+  });
   var suspended = false;
   final lifecycle = AppLifecycleListener(
     onStateChange: (state) {
@@ -138,6 +148,7 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
   final String? _key;
   final bool local;
   final CatalogRepository _catalog;
+  SharedPreferences? _cachedPreferences;
   Map<String, AnimeCard> _references = const {};
   Set<String> genresFor(Set<String> ids) => {
     for (final id in ids) ...genreKeys(_references[id]?.genres ?? const []),
@@ -170,6 +181,7 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
   Future<void> _load() async {
     final cached = await _preferences();
     if (!mounted || _saved) return;
+    _cachedPreferences = cached;
     final ids = cached?.getStringList(_key!) ?? const <String>[];
     if (local && cached != null) {
       _references = FirstRunStore.cards(
@@ -231,10 +243,12 @@ class HeroTasteController extends StateNotifier<HeroTaste?> {
   }
 }
 
-final heroItemsProvider = Provider<List<AnimeCard>>(
-  (ref) => _heroItems(ref, posters: false),
-);
-final galleryItemsProvider = Provider<List<AnimeCard>>(
+final heroItemsProvider = Provider.autoDispose<List<AnimeCard>>((ref) {
+  final visit = ref.watch(_visitProvider);
+  if (visit == null) return const [];
+  return visit.banners.select(_heroItems(ref, posters: false), galleryLimit);
+});
+final galleryItemsProvider = Provider.autoDispose<List<AnimeCard>>(
   (ref) => _heroItems(ref, posters: true),
 );
 
@@ -263,80 +277,24 @@ final _availablePostersProvider = Provider.autoDispose<List<AnimeCard>>((ref) {
 
 /// Partagée avec « Voir tout » : une remplaçante ne doit pas aussi apparaître
 /// dans la sélection locale sous le carrousel.
-final visibleGalleryProvider =
-    NotifierProvider.autoDispose<GallerySelection, List<AnimeCard>>(
-      GallerySelection.new,
-    );
-
-class GallerySelection extends AutoDisposeNotifier<List<AnimeCard>> {
-  String? _selected;
-
-  void select(String id) => _selected = id;
-
-  @override
-  List<AnimeCard> build() {
-    final candidates = ref.watch(_availablePostersProvider);
-    final visible = candidates.take(galleryLimit).toList();
-    final index = candidates.indexWhere((card) => card.id == _selected);
-    if (index < 0) {
-      _selected = visible.firstOrNull?.id;
-    } else if (index >= galleryLimit) {
-      visible.last = candidates[index];
-    }
-    return visible;
-  }
-}
+final visibleGalleryProvider = Provider.autoDispose<List<AnimeCard>>((ref) {
+  final visit = ref.watch(_visitProvider);
+  if (visit == null) return const [];
+  return visit.posters.select(
+    ref.watch(_availablePostersProvider),
+    galleryLimit,
+  );
+});
 
 /// Le catalogue local ne fournit pas de section personnalisée. Compléter la
 /// galerie avec les affiches restantes du même flux VOSTFR, sans élargir
 /// la sélection à l’index de recherche (qui inclut les séries terminées).
-final forYouProvider = Provider.autoDispose<HomeSection>((ref) {
-  final sections = ref.watch(homeSectionsProvider).valueOrNull ?? const [];
-  final provided = sections.where((s) => s.key == 'for_you').firstOrNull;
-  final taste = ref.watch(heroTasteProvider);
-  const empty = HomeSection(key: galleryDiscoveries, title: 'Pour toi');
-  if (taste == null) return empty;
-  if (provided != null) {
-    final seen = taste.disliked.map(seriesKey).toSet();
-    return HomeSection(
-      key: empty.key,
-      title: empty.title,
-      items: provided.items.where((c) => seen.add(seriesKey(c.id))).toList(),
-    );
-  }
-  final items = ref.watch(_availablePostersProvider);
-  final featured = ref.watch(visibleGalleryProvider).map((c) => c.id).toSet();
-  final watching = ref.watch(continueWatchingProvider).valueOrNull ?? const [];
-  final known = {
-    ...taste.loved,
-    for (final item in watching) item.animeId,
-  }.map(seriesKey).toSet();
-  final preferred = {
-    ...ref.read(heroTasteProvider.notifier).genresFor(taste.loved),
-    for (final card in items)
-      if (known.contains(seriesKey(card.id))) ...genreKeys(card.genres),
-  };
-  final ranked =
-      [
-        for (final (i, card) in items.indexed)
-          if (!known.contains(seriesKey(card.id)) &&
-              !featured.contains(card.id))
-            (
-              card: card,
-              rank: i,
-              score: genreKeys(card.genres).intersection(preferred).length,
-            ),
-      ]..sort(
-        (a, b) => a.score == b.score
-            ? a.rank.compareTo(b.rank)
-            : b.score.compareTo(a.score),
-      );
-  return HomeSection(
-    key: empty.key,
-    title: empty.title,
-    items: [for (final entry in ranked) entry.card],
-  );
-});
+final forYouProvider = Provider.autoDispose<HomeSection>(
+  (ref) => _forYou(ref, phone: true),
+);
+final desktopForYouProvider = Provider.autoDispose<HomeSection>(
+  (ref) => _forYou(ref, phone: false),
+);
 
 List<AnimeCard> _heroItems(Ref ref, {required bool posters}) {
   final sections = ref.watch(homeSectionsProvider).valueOrNull ?? const [];
@@ -354,15 +312,16 @@ List<AnimeCard> _heroItems(Ref ref, {required bool posters}) {
         .genresFor(taste.loved),
     disliked: taste.disliked,
     watching: {for (final item in watching) item.animeId},
+    includeReserves: true,
   );
 }
 
-/// Le serveur croise genres, studios, historique et goûts dans « Pour vous ».
-/// Cette affinité peut faire gagner jusqu'à quatre places dans le top réel,
-/// mais un titre hors top ne remplace jamais une tendance avec bannière.
+/// L'affinité fait gagner jusqu'à quatre places dans chaque groupe. La
+/// rotation peut ensuite piocher au-delà des tendances déjà présentées.
 List<AnimeCard> rankHeroItems(
   List<HomeSection> sections, {
   bool posters = false,
+  bool includeReserves = false,
   Set<String> preferredGenres = const {},
   required Set<String> loved,
   required Set<String> disliked,
@@ -374,42 +333,59 @@ List<AnimeCard> rankHeroItems(
   final suggestions = sections
       .where((s) => s.key == 'for_you')
       .expand((s) => s.items);
+  final known = loved.map(seriesKey).toSet();
+  final ongoing = watching.map(seriesKey).toSet();
+  final preferred = {
+    ...preferredGenres,
+    for (final card in sections.expand((s) => s.items))
+      if (known.contains(seriesKey(card.id)) ||
+          ongoing.contains(seriesKey(card.id)))
+        ...genreKeys(card.genres),
+  };
   final affinity = {
     for (final (rank, card) in suggestions.indexed)
-      card.id: (4 - rank * .25).clamp(1.0, 4.0),
+      seriesKey(card.id): (4 - rank * .25).clamp(1.0, 4.0),
   };
-  double boost(AnimeCard card) => loved.contains(card.id)
+  double boost(AnimeCard card) => known.contains(seriesKey(card.id))
       ? 4
-      : watching.contains(card.id)
+      : ongoing.contains(seriesKey(card.id))
       ? 3
-      : affinity[card.id] ??
-            (preferredGenres.isEmpty
+      : affinity[seriesKey(card.id)] ??
+            (preferred.isEmpty
                 ? 0
                 : genreKeys(card.genres)
-                          .intersection(preferredGenres)
+                          .intersection(preferred)
                           .length
                           .clamp(0, 3) *
                       1.25);
-  final ranked = top.indexed.toList()
-    ..sort((a, b) {
-      final order = (a.$1 - boost(a.$2)).compareTo(b.$1 - boost(b.$2));
-      return order != 0 ? order : a.$1.compareTo(b.$1);
-    });
+  Iterable<AnimeCard> rank(Iterable<AnimeCard> cards) {
+    final ranked =
+        [
+          for (final (i, card) in cards.indexed)
+            (card: card, rank: i, position: i - boost(card)),
+        ]..sort((a, b) {
+          final order = a.position.compareTo(b.position);
+          return order != 0 ? order : a.rank.compareTo(b.rank);
+        });
+    return ranked.map((entry) => entry.card);
+  }
+
   final ordered = [
-    for (final entry in ranked) entry.$2,
-    ...suggestions,
-    for (final section in sections)
-      if (section.key != 'top_month' && section.key != 'for_you')
-        ...section.items,
+    ...rank(top),
+    ...rank(suggestions),
+    ...rank(
+      sections
+          .where((s) => s.key != 'top_month' && s.key != 'for_you')
+          .expand((s) => s.items),
+    ),
   ];
-  final seen = <String>{};
+  final seen = disliked.map(seriesKey).toSet();
   if (posters) {
     // Garder les remplaçantes après les six premières : une source peut
     // disparaître ou une affiche échouer au décodage sur l’appareil.
     return ordered
         .where(
           (card) =>
-              !disliked.contains(card.id) &&
               card.displayTitle.trim().isNotEmpty &&
               card.coverImageUrl?.trim().isNotEmpty == true &&
               seen.add(seriesKey(card.id)),
@@ -419,7 +395,6 @@ List<AnimeCard> rankHeroItems(
   final eligible = ordered
       .where(
         (card) =>
-            !disliked.contains(card.id) &&
             (card.id.startsWith('anilist:') ||
                 card.id.startsWith('tmdb:') ||
                 (card.bannerUhd == true &&
@@ -435,10 +410,11 @@ List<AnimeCard> rankHeroItems(
       .where((card) => seen.add(seriesKey(card.id)))
       .toList();
   // Ne pas faire passer une bannière AniList devant un fond natif UHD.
-  return [
+  final banners = [
     ...eligible.where((c) => c.bannerUhd == true),
     ...eligible.where((c) => c.bannerUhd != true),
-  ].take(6).toList();
+  ];
+  return includeReserves ? banners : banners.take(galleryLimit).toList();
 }
 
 /// Marque un épisode comme vu depuis la rangée « Continuer à regarder ».

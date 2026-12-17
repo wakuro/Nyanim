@@ -49,7 +49,7 @@ class _SpatialStageState extends State<SpatialStage> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled || MediaQuery.disableAnimationsOf(context)) {
+    if (!widget.enabled || Motion.reduced(context)) {
       return widget.child;
     }
     return LayoutBuilder(
@@ -178,7 +178,7 @@ class _TiltCardState extends State<TiltCard> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled || MediaQuery.disableAnimationsOf(context)) {
+    if (!widget.enabled || Motion.reduced(context)) {
       return widget.child;
     }
 

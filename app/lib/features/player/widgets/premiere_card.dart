@@ -3,19 +3,21 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
-import '../../../domain/entities/anime.dart';
 import '../../../shared/widgets/clay/clay_surface.dart';
 import '../../../shared/widgets/media/smart_image.dart';
+import '../playback_next.dart';
 
 class PremiereCard extends StatefulWidget {
   const PremiereCard({
-    required this.card,
+    required this.suggestion,
+    required this.autoplay,
     required this.onPlay,
     required this.onCancel,
     super.key,
   });
 
-  final AnimeCard card;
+  final PlaybackSuggestion suggestion;
+  final bool autoplay;
   final VoidCallback onPlay;
   final VoidCallback onCancel;
 
@@ -26,11 +28,12 @@ class PremiereCard extends StatefulWidget {
 class _PremiereCardState extends State<PremiereCard> {
   static const delay = 15;
   int _remaining = delay;
-  late final Timer _timer;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
+    if (!widget.autoplay) return;
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (timer.tick >= delay) {
         _play();
@@ -41,20 +44,25 @@ class _PremiereCardState extends State<PremiereCard> {
   }
 
   void _play() {
-    _timer.cancel();
+    _timer?.cancel();
     widget.onPlay();
   }
 
   @override
   void dispose() {
-    _timer.cancel();
+    _timer?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final card = widget.card;
+    final card = widget.suggestion.card;
+    final heading = switch (widget.suggestion.kind) {
+      SuggestionKind.episode => 'Épisode suivant',
+      SuggestionKind.rail => 'À suivre',
+      SuggestionKind.similar => 'Œuvre similaire',
+    };
     return SizedBox(
       width: 356,
       child: ClaySurface(
@@ -83,7 +91,9 @@ class _PremiereCardState extends State<PremiereCard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Lecture dans $_remaining s',
+                        widget.autoplay
+                            ? 'Lecture dans $_remaining s'
+                            : heading,
                         style: theme.textTheme.labelLarge?.copyWith(
                           color: theme.colorScheme.primary,
                         ),
@@ -95,7 +105,9 @@ class _PremiereCardState extends State<PremiereCard> {
                         style: theme.textTheme.titleMedium,
                       ),
                       Text(
-                        card.isMovie ? 'Film' : 'Épisode 1',
+                        widget.autoplay
+                            ? '$heading · ${widget.suggestion.label}'
+                            : widget.suggestion.label,
                         style: theme.textTheme.bodySmall,
                       ),
                     ],
@@ -104,11 +116,12 @@ class _PremiereCardState extends State<PremiereCard> {
               ],
             ),
             const SizedBox(height: Space.sm),
-            LinearProgressIndicator(
-              value: _remaining / delay,
-              minHeight: 3,
-              borderRadius: Radii.rPill,
-            ),
+            if (widget.autoplay)
+              LinearProgressIndicator(
+                value: _remaining / delay,
+                minHeight: 3,
+                borderRadius: Radii.rPill,
+              ),
             const SizedBox(height: Space.xs),
             Wrap(
               alignment: WrapAlignment.end,
@@ -116,7 +129,7 @@ class _PremiereCardState extends State<PremiereCard> {
               children: [
                 TextButton(
                   onPressed: () {
-                    _timer.cancel();
+                    _timer?.cancel();
                     widget.onCancel();
                   },
                   child: const Text('Annuler'),

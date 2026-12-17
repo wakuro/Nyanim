@@ -199,12 +199,25 @@ async function prepare(magnet, target, position) {
   return { status: 200, body };
 }
 
-async function preparePack(magnet, deadline) {
-  const torrent = (await client.get(magnet)) ?? client.add(magnet, {
+function addPack(magnet) {
+  // Sur le bureau, le répertoire éphémère démarre vide. Déclarer zéro pièce
+  // acquise évite à WebTorrent de lire tout le pack sur disque avant « ready ».
+  // La taille du bitfield (ArrayLike) n'est connue qu'après les métadonnées.
+  // Les pièces reçues restent vérifiées, contrairement à skipVerify.
+  let torrent;
+  const empty = {
+    get length() { return Math.ceil((torrent?.pieces?.length ?? 0) / 8); },
+  };
+  torrent = client.add(magnet, {
     path: DOWNLOAD_DIR,
     deselect: true,
-    ...(DESKTOP ? { addUID: true } : {}),
+    ...(DESKTOP ? { addUID: true, bitfield: empty } : {}),
   });
+  return torrent;
+}
+
+async function preparePack(magnet, deadline) {
+  const torrent = (await client.get(magnet)) ?? addPack(magnet);
   try {
     if (!torrent.ready) {
       await new Promise((resolve, reject) => {

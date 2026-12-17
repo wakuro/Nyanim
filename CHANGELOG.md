@@ -1,5 +1,15 @@
 # Versions de Nyanim
 
+## 0.6.0 bêta
+
+- Au générique, le lecteur propose la suite de la série ou le prochain titre de « À suivre » si l’épisode y figurait. Un refus coupe l’enchaînement et laisse une suggestion similaire. À la fin de la vidéo, retour à l’accueil.
+- Les galeries d’images proposent plusieurs affiches, fonds, logos et vignettes. Les visuels français ou sans texte et les meilleures résolutions passent en premier.
+- Nyaa.si reconnaît davantage de titres alternatifs, de saisons et de parties. La veille consulte les nouvelles sorties chaque minute tant que le système le permet.
+- « À suivre » réagit aux confirmations VOSTFR de l’épisode attendu, y compris pendant la lecture.
+- Les recommandations et le carrousel varient d’une visite à l’autre selon les goûts et les suggestions déjà affichées.
+- La reprise est prioritaire dans la file de préparation. Sur ordinateur, le moteur évite de parcourir un dossier de téléchargement neuf.
+- Les chargements, transitions, survols et retours tactiles tiennent compte de la réduction des animations.
+
 ## 0.5.0 bêta
 
 La série 0.5 ouvre le cycle de bêta publique. Les anciennes archives de test portant le numéro 1.0.2 précèdent cette bêta.
@@ -13,6 +23,6 @@ La série 0.5 ouvre le cycle de bêta publique. Les anciennes archives de test p
 
 ## Numérotation et compilations
 
-Les correctifs de la série 0.5 suivent la numérotation 0.5.1, 0.5.2 et suivantes. La prochaine évolution importante pourra ouvrir la série 0.6. Les quatre archives sont préparées ensemble sur décision du mainteneur.
+Les correctifs incrémentent le troisième numéro. Les évolutions importantes ouvrent une nouvelle série de bêta.
 
 La version commune se trouve dans `app/pubspec.yaml`. Augmenter le numéro après `+` à chaque livraison. Le lancement manuel compile les quatre archives. Une étiquette comme `v0.5.0-beta` ou `v0.5.0-beta.2` les publie aussi dans GitHub Releases et Packages avec leurs empreintes SHA-256.

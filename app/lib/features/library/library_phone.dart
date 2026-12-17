@@ -85,7 +85,9 @@ class _PhoneHeader extends StatelessWidget {
                       child: ClayTappable(
                         hoverLift: 0,
                         onTap: () => onStatus(entry.key),
-                        builder: (_, hovered, _) => Container(
+                        builder: (context, hovered, _) => AnimatedContainer(
+                          duration: Motion.duration(context, Motion.fast),
+                          curve: Motion.standard,
                           alignment: Alignment.center,
                           constraints: const BoxConstraints(
                             minHeight: 48,

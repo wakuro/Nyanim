@@ -7,11 +7,75 @@ import '../../core/di/providers.dart';
 import '../../core/result.dart';
 import '../../data/local/local_torrent_engine.dart';
 import '../../data/sources/local_catalog.dart';
+import '../../domain/entities/anime.dart';
 import '../../domain/entities/episode.dart';
+import '../../domain/version_policy.dart';
 import '../catalog/catalog_controller.dart';
+import 'playback_next.dart';
 import 'playback_recovery.dart';
 import 'skip_segments.dart';
 import 'track_policy.dart';
+
+final autoplayProvider = FutureProvider.autoDispose<bool>((ref) async {
+  final prefs = await ref.watch(settingsRepositoryProvider).getPreferences();
+  return prefs.valueOrNull?.dataSaver == false;
+});
+
+final playableVostfrProvider = StreamProvider.autoDispose
+    .family<bool, (String, String)>((ref, key) {
+      final catalog = ref.watch(catalogRepositoryProvider);
+      if (catalog is! LocalCatalog) return Stream.value(false);
+      return catalog.watchPlayableVostfr(key.$1, key.$2);
+    });
+
+/// Vérifier uniquement la cible contiguë, sans ouvrir de flux ni démarrer mpv.
+final nextEpisodeProvider = Provider.autoDispose
+    .family<PlaybackSuggestion?, (Anime, Episode)>((ref, current) {
+      var (anime, episode) = current;
+      var target = immediateEpisode(anime, episode);
+      if (target == null) {
+        final part = followingPart(anime, episode);
+        if (part == null) return null;
+        final next = ref.watch(animeDetailProvider(part.id)).asData?.value;
+        if (next == null || next.id != part.id) return null;
+        anime = next;
+        target = airedEpisode(next, 1, 1);
+      }
+      if (target == null || target.id == episode.id) return null;
+      if (ref.watch(catalogRepositoryProvider) is LocalCatalog) {
+        // Le catalogue local écarte les lots sans bornes et les sources
+        // désactivées. En économie de données, seul le cache est consulté.
+        final cached = ref.watch(
+          cachedSourceCountProvider((anime.id, target.id)),
+        );
+        if (cached.isLoading) return null;
+        final count =
+            cached.valueOrNull ??
+            ref.watch(warmEpisodeProvider((anime, target, 1))).valueOrNull;
+        if (count == null || count <= 0) return null;
+        if (ref
+                .watch(playableVostfrProvider((anime.id, target.id)))
+                .asData
+                ?.value !=
+            true) {
+          return null;
+        }
+      } else {
+        final versions = ref
+            .watch(episodeSourcesProvider(target.id))
+            .asData
+            ?.value;
+        if (versions == null ||
+            versions.episodeId != target.id ||
+            versions.defaultSource == null ||
+            !versions.candidates.any(
+              (v) => hasVostfr(v) && !v.flags.contains('unbounded_batch'),
+            )) {
+          return null;
+        }
+      }
+      return episodeSuggestion(anime, target);
+    });
 
 final similarPremiereProvider = FutureProvider.autoDispose
     .family<Premiere?, String>((ref, id) async {

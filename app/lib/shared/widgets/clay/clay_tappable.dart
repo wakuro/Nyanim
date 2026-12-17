@@ -54,8 +54,34 @@ class _ClayTappableState extends State<ClayTappable> {
   @override
   Widget build(BuildContext context) {
     final active = widget.enabled && widget.onTap != null;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = Motion.reduced(context);
     final p = context.palette;
+    Widget content = widget.builder(context, _hovered, _pressed);
+    if (_focused) {
+      content = DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: Radii.rMd,
+          boxShadow: [
+            BoxShadow(color: p.accent.withValues(alpha: 0.55), spreadRadius: 2),
+          ],
+        ),
+        child: content,
+      );
+    }
+    // Une translation en pixels, indépendante de la hauteur de la carte.
+    // Les tuiles sans élévation n'ont pas besoin d'un deuxième contrôleur.
+    if (widget.hoverLift != 0) {
+      content = TweenAnimationBuilder<double>(
+        tween: Tween(
+          end: reduceMotion || _pressed || !_hovered ? 0 : -widget.hoverLift,
+        ),
+        duration: reduceMotion ? Duration.zero : Motion.fast,
+        curve: Motion.standard,
+        builder: (_, dy, child) =>
+            Transform.translate(offset: Offset(0, dy), child: child),
+        child: content,
+      );
+    }
 
     return Semantics(
       button: true,
@@ -84,33 +110,13 @@ class _ClayTappableState extends State<ClayTappable> {
           onTapCancel: active ? () => _set(() => _pressed = false) : null,
           child: AnimatedScale(
             scale: _pressed && !reduceMotion ? widget.pressScale : 1.0,
-            duration: reduceMotion ? Duration.zero : Motion.instant,
-            curve: Motion.press,
-            child: AnimatedSlide(
-              offset: Offset(
-                0,
-                reduceMotion || _pressed || !_hovered
-                    ? 0
-                    : -widget.hoverLift / 40,
-              ),
-              duration: reduceMotion ? Duration.zero : Motion.fast,
-              curve: Motion.standard,
-              child: _focused
-                  ? DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: Radii.rMd,
-                        boxShadow: [
-                          BoxShadow(
-                            color: p.accent.withValues(alpha: 0.55),
-                            blurRadius: 0,
-                            spreadRadius: 2,
-                          ),
-                        ],
-                      ),
-                      child: widget.builder(context, _hovered, _pressed),
-                    )
-                  : widget.builder(context, _hovered, _pressed),
-            ),
+            duration: reduceMotion
+                ? Duration.zero
+                : _pressed
+                ? Motion.instant
+                : Motion.fast,
+            curve: _pressed ? Motion.press : Motion.standard,
+            child: content,
           ),
         ),
       ),

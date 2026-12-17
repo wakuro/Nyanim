@@ -309,19 +309,22 @@ class CatalogCacheDao extends DatabaseAccessor<AppDatabase>
     });
   }
 
-  Future<void> replaceHomeSections(List<HomeSection> sections) async {
+  Future<void> replaceHomeSections(
+    List<HomeSection> sections, {
+    bool partial = false,
+  }) async {
     final now = DateTime.now().toUtc();
 
     await transaction(() async {
       await upsertCards(sections.expand((s) => s.items).toList());
-      await delete(cachedHomeSections).go();
+      if (!partial) await delete(cachedHomeSections).go();
       await batch((b) {
-        b.insertAll(cachedHomeSections, [
+        b.insertAllOnConflictUpdate(cachedHomeSections, [
           for (var i = 0; i < sections.length; i++)
             CachedHomeSectionsCompanion.insert(
               key: sections[i].key,
               title: sections[i].title,
-              position: Value(i),
+              position: Value(partial ? 1000 + i : i),
               animeIdsCsv: Value(sections[i].items.map((c) => c.id).join(_sep)),
               episodeNumbersJson: Value(
                 sections[i].episodeNumbers.isEmpty

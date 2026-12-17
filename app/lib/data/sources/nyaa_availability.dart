@@ -1,28 +1,48 @@
 part of 'nyaa.dart';
 
 typedef _Numbering = Future<BroadcastNumbering?> Function(String);
-final _splitSeason = _pattern(
-  r'\b(?:part|cour)\s*[2-9]\d*\b|\b[2-9]\d*(?:nd|rd|th) cour\b',
+final _part = _pattern(
+  r'\b(?:(?:part(?:ie)?|cour)\s*[-:]?\s*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th|e|[eè]me)\s+(?:part(?:ie)?|cour))\b',
 );
 
 /// Les racines de titres de suites servent à chercher, jamais à elles seules
 /// à confirmer une saison. Les alias sont comparés en entier, sans fuzzy match.
 class _Work {
   _Work(this.card) {
-    for (final name in [
+    final names = [
       card.titleEnglish,
       card.canonicalTitle,
       card.titleRomaji,
       card.titleFr,
       card.titleNative,
-    ].nonNulls) {
+    ].nonNulls;
+    // Seul un macron explicite autorise l'écriture longue du romaji.
+    // Ne jamais retirer les « u » de tous les titres pour les rapprocher.
+    final romaji = card.titleRomaji;
+    final long = romaji
+        ?.replaceAll('ō', 'ou')
+        .replaceAll('Ō', 'Ou')
+        .replaceAll('ū', 'uu')
+        .replaceAll('Ū', 'Uu');
+    for (final name in [...names, if (long != null && long != romaji) long]) {
       final hint = movie ? null : _season.firstMatch(name);
+      final part = movie ? null : _part.firstMatch(name);
       final title = _baseTitle(name.substring(0, hint?.start ?? name.length));
       if (_key(title).isEmpty) continue;
-      if (_splitSeason.hasMatch(name)) split = true;
-      if (hint != null) seasons.add(int.parse(hint[1] ?? hint[2]!));
-      titles[_key(title)] = title;
+      if (part != null) parts.add(int.parse(part[1] ?? part[2]!));
+      if (hint != null) {
+        seasons.add(int.parse(hint[1] ?? hint[2]!));
+        final suffix = name.substring(hint.end).replaceFirst(_part, '');
+        if (_key(_baseTitle(suffix)).isNotEmpty) hasArc = true;
+      }
+      titles.putIfAbsent(_key(title), () => title);
       if (!movie) {
+        if (part != null &&
+            part.start < title.length &&
+            part.end == name.length) {
+          final base = _baseTitle(name.substring(0, part.start));
+          if (base.length >= 4) partRoots[_key(base)] = base;
+        }
         if (title.contains(':') && title.contains(' - ')) {
           final arc = title.split(' - ').first.trim();
           roots[_key(arc)] = arc;
@@ -31,18 +51,43 @@ class _Work {
         if (root.length >= 4 && root != title) roots[_key(root)] = root;
       }
     }
+    roots.addAll(partRoots);
   }
+
+  _Work.forAnime(Anime anime, int? year)
+    : this(
+        AnimeCard(
+          id: anime.id,
+          canonicalTitle: anime.canonicalTitle,
+          titleEnglish: anime.titleEnglish,
+          titleRomaji: anime.titleRomaji,
+          titleFr: anime.titleFr,
+          titleNative: anime.titleNative,
+          kind: anime.kind,
+          status: anime.status,
+          seasonYear: year,
+          episodeCount: anime.numberOfEpisodes,
+        ),
+      );
 
   final AnimeCard card;
   final titles = <String, String>{};
   final roots = <String, String>{};
+  final partRoots = <String, String>{};
   final seasons = <int>{};
-  bool split = false;
+  final parts = <int>{};
+  bool hasArc = false;
+  bool get split => parts.any((part) => part > 1);
+  bool get requiresMapping => split || hasArc;
+  Map<String, String> mappedRoots(int season) => season > 1 ? roots : partRoots;
+  bool get ambiguous => seasons.length > 1 || season < 1 || parts.length > 1;
   bool get movie => card.isMovie;
   int get season => seasons.firstOrNull ?? 1;
 
   bool candidate(_Release release) {
-    if (seasons.length > 1 || season < 1) return false;
+    if (ambiguous || (release.part != null && !parts.contains(release.part))) {
+      return false;
+    }
     if (!release.compatibleYear(card.seasonYear)) return false;
     if (movie) {
       return release.matches(
@@ -65,13 +110,19 @@ class _Work {
       return false;
     }
     return release.aliases.any(titles.containsKey) ||
-        (release.season != 1 && release.aliases.any(roots.containsKey));
+        release.aliases.any(
+          (release.season == 1 ? partRoots : roots).containsKey,
+        );
   }
 
   // Les numéros locaux d'un titre et d'une saison explicites sont directement
   // utilisables. Réserver ani.zip aux suites, parties et numéros décalés.
   bool needsMapping(_Release release) {
-    if (split || !release.aliases.any(titles.containsKey)) return true;
+    if (requiresMapping ||
+        release.alsoAbsolute != null ||
+        !release.aliases.any(titles.containsKey)) {
+      return true;
+    }
     if (release.season == null) return season != 1;
     return release.season != season;
   }
@@ -82,7 +133,7 @@ class _Work {
     final episode = mapped.episode;
     final absolute = mapped.absolute ?? (target == 1 ? episode : null);
     return release.matches(
-      {...titles.keys, if (target > 1) ...roots.keys},
+      {...titles.keys, ...mappedRoots(target).keys},
       target,
       episode,
       absolute,

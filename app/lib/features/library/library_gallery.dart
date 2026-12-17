@@ -104,6 +104,7 @@ class _LibraryTileState extends ConsumerState<_LibraryTile> {
     final p = context.palette;
     final theme = Theme.of(context);
     final state = widget.state;
+    final reduced = Motion.reduced(context);
     final id = state?.animeId ?? widget.card!.id;
     if (widget.card != null && publicWork(id)) {
       ref.watch(cardArtworkProvider(id));
@@ -152,14 +153,9 @@ class _LibraryTileState extends ConsumerState<_LibraryTile> {
                         fit: StackFit.expand,
                         children: [
                           AnimatedScale(
-                            scale:
-                                hovered &&
-                                    !MediaQuery.disableAnimationsOf(context)
-                                ? 1.035
-                                : 1,
-                            duration: MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : Motion.fast,
+                            scale: hovered && !reduced ? 1.035 : 1,
+                            duration: reduced ? Duration.zero : Motion.fast,
+                            curve: Motion.standard,
                             child: SmartImage(
                               key: ValueKey(_attempt),
                               url: widget.card?.coverImageUrl,

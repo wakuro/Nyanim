@@ -458,51 +458,10 @@ extension CatalogAvailability on LocalCatalog {
         .where((s) => s.key == 'latest_episodes')
         .firstOrNull;
     final regular = sections.where((s) => s.key != 'latest_episodes').toList();
-    // Une page manquante ou une réédition ne doit pas écraser le dernier
-    // numéro confirmé ni la première date de publication de cet épisode.
-    final previous = (await _visibleSections(
-      await cache.watchHomeSections().first,
-    )).where((s) => s.key == 'latest_episodes').firstOrNull;
-    HomeSection? latest = previous;
-    if (calendar != null &&
-        (await store.all()).any((p) => p.active && p.isNyaa)) {
-      final incoming = await _optional(
-        () => nyaa.published(calendar, metadata.numbering),
-      );
-      if (incoming != null) {
-        final now = DateTime.now().toUtc();
-        final numbers = {...?previous?.episodeNumbers};
-        final dates = {...?previous?.airedAt};
-        for (final e in incoming.episodeNumbers.entries) {
-          final at = incoming.airedAt[e.key];
-          if (at == null) continue;
-          final old = numbers[e.key] ?? 0;
-          if (e.value > old || (e.value == old && at.isBefore(dates[e.key]!))) {
-            numbers[e.key] = e.value;
-            dates[e.key] = at;
-          }
-        }
-        await _record([
-          for (final e in incoming.episodeNumbers.entries)
-            if (numbers[e.key] == e.value &&
-                incoming.airedAt.containsKey(e.key))
-              VostfrProof(
-                source: 'nyaa',
-                animeId: e.key,
-                episodeId: _episodeKey(e.key, e.value),
-                checkedAt: now,
-                publishedAt: dates[e.key],
-              ),
-        ]);
-        latest = HomeSection(
-          key: calendar.key,
-          title: calendar.title,
-          items: calendar.items,
-          episodeNumbers: numbers,
-          airedAt: dates,
-        );
-      }
-    }
+    final incoming =
+        calendar != null && (await store.all()).any((p) => p.active && p.isNyaa)
+        ? await _optional(() => nyaa.published(calendar, metadata.numbering))
+        : null;
     final eligible = (await _verified(regular.expand((s) => s.items)))
         .map((c) => c.id)
         .toSet();
@@ -544,38 +503,61 @@ extension CatalogAvailability on LocalCatalog {
         items: items.values.toList(),
       );
     }
-    final visible = await _visibleSections([
+    final filtered = [
       for (final section in regular)
         HomeSection(
           key: section.key,
           title: section.title,
           items: section.items.where((c) => eligible.contains(c.id)).toList(),
         ),
-      ?latest,
-    ]);
+    ];
     if (revision != _revision) return watchHomeSections().first;
-    await cache.replaceHomeSections([
-      ...visible,
-      if (calendar != null)
-        HomeSection(
-          key: _calendarKey,
-          title: 'Diffusions',
-          items: calendar.items,
-          episodeNumbers: calendar.episodeNumbers,
-          airedAt: calendar.airedAt,
-        ),
-    ]);
+    final visible = await db.transaction(() async {
+      final saved = await cache.watchHomeSections().first;
+      if (revision != _revision) return _visibleSections(saved);
+      final airings = calendar == null ? null : _mergeCalendar(calendar, saved);
+      final previous = (await _visibleSections(saved))
+          .where((s) => s.key == 'latest_episodes')
+          .firstOrNull;
+      final latest =
+          airings != null &&
+              incoming != null &&
+              (await store.all()).any((p) => p.active && p.isNyaa)
+          ? await _mergePublished(airings, previous, incoming)
+          : previous;
+      final rows = await _visibleSections([...filtered, ?latest]);
+      await cache.replaceHomeSections([...rows, ?airings]);
+      return rows;
+    });
     return _personalize(visible, progress);
   }
 
-  Future<List<ContinueWatchingItem>> _nextEpisodes() async {
+  Future<Set<String>> _playableEpisodes() async => {
+    for (final proof in await _proofs())
+      if (proof.episodeId.isNotEmpty &&
+          (localPlayback || proof.source != 'nyaa'))
+        proof.episodeId,
+  };
+
+  Future<List<ContinueWatchingItem>> _nextEpisodes({
+    required bool checkSources,
+  }) async {
     final sections = await cache.watchHomeSections().first;
     final calendar = sections.where((s) => s.key == _calendarKey).firstOrNull;
     if (calendar == null) return [];
     final next = await cache.watchNextEpisodes(calendar).first;
     if (next.isEmpty) return [];
-    final confirmed = (await _proofs()).map((p) => p.episodeId).toSet();
-    final plugins = (await store.all()).where((p) => p.active).toList();
+    final confirmed = await _playableEpisodes();
+    List<ContinueWatchingItem> visible(Set<String> valid) => distinctSeries(
+      next.where((e) => valid.contains(e.episodeId)),
+      (e) => e.animeId,
+    );
+    if (!checkSources || next.every((e) => confirmed.contains(e.episodeId))) {
+      return visible(confirmed);
+    }
+    final plugins = (await store.all())
+        .where((p) => p.active && (localPlayback || !p.isNyaa))
+        .toList();
     final cards = {for (final c in calendar.items) c.id: c};
     await Future.wait(
       next.where((e) => !confirmed.contains(e.episodeId)).map((item) async {
@@ -602,10 +584,6 @@ extension CatalogAvailability on LocalCatalog {
         }
       }),
     );
-    final valid = (await _proofs()).map((p) => p.episodeId).toSet();
-    return distinctSeries(
-      next.where((e) => valid.contains(e.episodeId)),
-      (e) => e.animeId,
-    );
+    return visible(await _playableEpisodes());
   }
 }

@@ -14,6 +14,7 @@ import '../../shared/widgets/clay/clay_button.dart';
 import '../../shared/widgets/clay/clay_chip.dart';
 import '../../shared/widgets/clay/clay_field.dart';
 import '../../shared/widgets/clay/clay_surface.dart';
+import '../../shared/widgets/nyanim_loading.dart';
 import '../../shared/widgets/nyanim_state.dart';
 import 'browse_index.dart';
 import 'search_result_tile.dart';
@@ -24,17 +25,13 @@ final String kSearchShortcutLabel = Platform.isMacOS ? '⌘ K' : 'Ctrl K';
 
 /// Une surcouche pour retrouver le focus et le défilement d'origine à Échap.
 Future<void> showSearchOverlay(BuildContext context) {
-  final reduceMotion =
-      MediaQuery.disableAnimationsOf(context) ||
-      MediaQuery.accessibleNavigationOf(context);
+  final reduceMotion = Motion.reduced(context);
   return showGeneralDialog(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Fermer la recherche',
     barrierColor: context.palette.voidBg.withValues(alpha: 0.55),
-    transitionDuration: reduceMotion
-        ? Duration.zero
-        : const Duration(milliseconds: 100),
+    transitionDuration: reduceMotion ? Duration.zero : Motion.instant,
     pageBuilder: (_, _, _) => const _SearchOverlay(),
     transitionBuilder: (context, anim, _, child) {
       if (reduceMotion) return child;
@@ -214,14 +211,7 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
       _rows.putIfAbsent(id, FocusNode.new);
     }
     final header = _header(hits, compact);
-    final body = _body(
-      hits,
-      catalog?.isLoading == true && hits.isEmpty ? null : results,
-      index,
-      _revision,
-      compact,
-      cards.isNotEmpty,
-    );
+    final body = _body(hits, results, catalog, index, _revision, compact);
     return CallbackShortcuts(
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): _close},
       child: SafeArea(
@@ -369,15 +359,21 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
   Widget _body(
     List<SearchHit> hits,
     AsyncValue<List<SearchHit>>? results,
+    AsyncValue<List<AnimeCard>>? catalog,
     AsyncValue<Map<String, AnimeCard>> cache,
     int revision,
     bool compact,
-    bool hasCatalog,
   ) {
     final query = _query;
     final style = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: context.palette.textMid);
-    final loading = query.length >= 2 && (results == null || results.isLoading);
+    final loading =
+        query.length >= 2 &&
+        (results == null ||
+            results.isLoading ||
+            catalog == null ||
+            catalog.isLoading);
+    final hasCatalog = catalog?.asData?.value.isNotEmpty ?? false;
     final serverFailed = results?.hasError == true && !loading;
     final cacheFailed = cache.hasError && !cache.isLoading;
     void retry() {
@@ -393,14 +389,14 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
       return SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.all(Space.sm),
-          child: Text(
-            query.isEmpty
-                ? 'Saisissez un titre.'
-                : query.length < 2
-                ? 'Ajoutez un caractère pour rechercher en ligne.'
-                : 'Recherche en cours…',
-            style: style,
-          ),
+          child: query.length >= 2
+              ? const NyanimLoading('Recherche en cours…', inline: true)
+              : Text(
+                  query.isEmpty
+                      ? 'Saisissez un titre.'
+                      : 'Ajoutez un caractère pour rechercher en ligne.',
+                  style: style,
+                ),
         ),
       );
     }
@@ -474,7 +470,7 @@ class _SearchOverlayState extends ConsumerState<_SearchOverlay> {
                   ),
                   TextButton(onPressed: retry, child: const Text('Réessayer')),
                 ] else if (loading)
-                  Text('Recherche en cours…', style: style)
+                  const NyanimLoading('Recherche en cours…', inline: true)
                 else if (!compact)
                   Text('↑ ↓  Parcourir     Entrée  Ouvrir', style: style),
               ],

@@ -4,6 +4,30 @@ import 'package:anima/features/catalog/source_queue.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'une reprise démarre même si les trois recherches sont occupées',
+    () async {
+      final queue = SourceQueue();
+      final gate = Completer<int?>();
+      final started = <String>[];
+      Future<int?> schedule(String id, int priority) =>
+          queue.run(id, priority, () => true, () {
+            started.add(id);
+            return gate.future;
+          });
+      final jobs = [for (var i = 0; i < 4; i++) schedule('card$i', 5)];
+      await Future<void>.delayed(Duration.zero);
+      expect(started, ['card0', 'card1', 'card2']);
+      jobs.addAll([schedule('card3', 0), schedule('other', 0)]);
+      await Future<void>.delayed(Duration.zero);
+      final during = List.of(started);
+      gate.complete(1);
+      await Future.wait(jobs);
+      expect(during, ['card0', 'card1', 'card2', 'card3']);
+      expect(started, [...during, 'other']);
+    },
+  );
+
   test('un enrichissement ou un lot de saison ne relance pas une tuile vide ou en panne', () async {
     final queue = SourceQueue();
     var calls = 0;

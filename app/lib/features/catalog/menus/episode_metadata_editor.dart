@@ -43,6 +43,14 @@ class _EpisodeDialogState extends ConsumerState<_EpisodeDialog> {
   final _resume = TextEditingController();
   final _date = TextEditingController();
   final _duree = TextEditingController();
+  late final Map<String, String?> _initial;
+
+  Map<String, String?> _valeurs() => {
+    'title': _texte(_titre),
+    'synopsis': _texte(_resume),
+    'air_date': _texte(_date),
+    'duration_minutes': _texte(_duree),
+  };
   bool _pret = false;
   bool _envoi = false;
   String? _erreur;
@@ -76,6 +84,7 @@ class _EpisodeDialogState extends ConsumerState<_EpisodeDialog> {
         _resume.text = o.synopsis ?? '';
         _date.text = o.airDate == null ? '' : _jour(o.airDate!);
         _duree.text = o.durationMinutes?.toString() ?? '';
+        _initial = _valeurs();
         _pret = true;
       }),
       err: (failure) => setState(() {
@@ -114,8 +123,13 @@ class _EpisodeDialogState extends ConsumerState<_EpisodeDialog> {
 
   Future<void> _enregistrer() async {
     if (!_pret || _envoi) return;
-    final saisieDate = _texte(_date);
-    final saisieDuree = _texte(_duree);
+    final changements = _valeurs()..removeWhere((k, v) => _initial[k] == v);
+    if (changements.isEmpty) {
+      Navigator.pop(context);
+      return;
+    }
+    final saisieDate = changements['air_date'];
+    final saisieDuree = changements['duration_minutes'];
     final date = saisieDate == null ? null : _lireDate(saisieDate);
     final duree = saisieDuree == null ? null : int.tryParse(saisieDuree);
 
@@ -137,17 +151,15 @@ class _EpisodeDialogState extends ConsumerState<_EpisodeDialog> {
       (repo) => repo.setEpisodeOverride(
         widget.episode.id,
         animeId: widget.animeId,
-        title: _texte(_titre),
-        synopsis: _texte(_resume),
+        title: changements['title'],
+        synopsis: changements['synopsis'],
         airDate: date,
         durationMinutes: duree,
         // Un champ vidé rend la main au catalogue — sans quoi le serveur
         // comprendrait « ne pas y toucher » et garderait l'ancienne valeur.
         reset: [
-          if (_texte(_titre) == null) 'title',
-          if (_texte(_resume) == null) 'synopsis',
-          if (saisieDate == null) 'air_date',
-          if (saisieDuree == null) 'duration_minutes',
+          for (final nom in changements.keys)
+            if (changements[nom] == null) nom,
         ],
       ),
     );
@@ -210,9 +222,8 @@ class _EpisodeDialogState extends ConsumerState<_EpisodeDialog> {
     return MetadataEditorDialog(
       title: 'Métadonnées de l\'épisode — $numero',
       description:
-          'Ce qui s\'affiche en gris vient de TMDB. Ce que vous écrivez '
-          'le remplace pour cet épisode seulement, et pour votre '
-          'compte — vider un champ le rend à TMDB.',
+          'Vos corrections restent prioritaires pour cet épisode et ce profil. '
+          'Videz un champ pour reprendre la valeur du catalogue.',
       constraints: const BoxConstraints(maxWidth: 620, maxHeight: 640),
       ready: _pret,
       busy: _envoi,

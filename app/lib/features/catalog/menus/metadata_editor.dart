@@ -91,6 +91,14 @@ class _MetadataDialogState extends ConsumerState<_MetadataDialog> {
   String? _kind;
   String? _status;
   String? _seasonName;
+  late final Map<String, String?> _initial;
+
+  Map<String, String?> _valeurs() => {
+    for (final nom in _textFields) nom: _texte(nom),
+    'kind': _kind,
+    'status': _status,
+    'season_name': _seasonName,
+  };
   bool _pret = false;
   bool _envoi = false;
   String? _erreur;
@@ -132,6 +140,7 @@ class _MetadataDialogState extends ConsumerState<_MetadataDialog> {
         _kind = o.kind;
         _status = o.status;
         _seasonName = o.seasonName;
+        _initial = _valeurs();
         _pret = true;
       }),
       err: (failure) => setState(() {
@@ -154,7 +163,13 @@ class _MetadataDialogState extends ConsumerState<_MetadataDialog> {
 
   Future<void> _enregistrer() async {
     if (!_pret || _envoi) return;
-    final raw = _texte('average_score');
+    // Une autre fenêtre peut avoir modifié la fiche depuis son ouverture.
+    final changements = _valeurs()..removeWhere((k, v) => _initial[k] == v);
+    if (changements.isEmpty) {
+      Navigator.pop(context);
+      return;
+    }
+    final raw = changements['average_score'];
     final score = double.tryParse((raw ?? '').replaceAll(',', '.'));
     if (raw != null &&
         (score == null || !score.isFinite || score < 0 || score > 10)) {
@@ -169,30 +184,27 @@ class _MetadataDialogState extends ConsumerState<_MetadataDialog> {
     // survivrait à son effacement — on ne pourrait plus jamais revenir en
     // arrière champ par champ.
     final aRendre = <String>[
-      for (final nom in _textFields)
-        if (_texte(nom) == null) nom,
-      if (_kind == null) 'kind',
-      if (_status == null) 'status',
-      if (_seasonName == null) 'season_name',
+      for (final nom in changements.keys)
+        if (changements[nom] == null) nom,
     ];
 
     final result = await ref.read(editDetailProvider)(
       widget.card.id,
       (repo) => repo.setAnimeOverride(
         widget.card.id,
-        title: _texte('title'),
-        tagline: _texte('tagline'),
-        synopsis: _texte('synopsis'),
-        kind: _kind,
-        status: _status,
-        seasonName: _seasonName,
-        seasonYear: int.tryParse(_texte('season_year') ?? ''),
-        numberOfEpisodes: int.tryParse(_texte('number_of_episodes') ?? ''),
-        episodeRunTime: int.tryParse(_texte('episode_run_time') ?? ''),
+        title: changements['title'],
+        tagline: changements['tagline'],
+        synopsis: changements['synopsis'],
+        kind: changements['kind'],
+        status: changements['status'],
+        seasonName: changements['season_name'],
+        seasonYear: int.tryParse(changements['season_year'] ?? ''),
+        numberOfEpisodes: int.tryParse(changements['number_of_episodes'] ?? ''),
+        episodeRunTime: int.tryParse(changements['episode_run_time'] ?? ''),
         averageScore: score,
-        studios: _liste('studios'),
-        genres: _liste('genres'),
-        colorHex: _texte('color_hex'),
+        studios: changements.containsKey('studios') ? _liste('studios') : null,
+        genres: changements.containsKey('genres') ? _liste('genres') : null,
+        colorHex: changements['color_hex'],
         reset: aRendre,
       ),
     );
@@ -245,9 +257,8 @@ class _MetadataDialogState extends ConsumerState<_MetadataDialog> {
     return MetadataEditorDialog(
       title: 'Métadonnées',
       description:
-          'Ce qui s\'affiche en gris vient de TMDB et continuera d\'être '
-          'mis à jour. Ce que vous écrivez le remplace, pour votre '
-          'compte seulement — vider un champ le rend à TMDB.',
+          'Vos corrections restent prioritaires pour ce profil, même après une mise à jour. '
+          'Videz un champ pour reprendre la valeur du catalogue.',
       constraints: const BoxConstraints(maxWidth: 780, maxHeight: 760),
       ready: _pret,
       busy: _envoi,
@@ -365,8 +376,8 @@ class _MetadataDialogState extends ConsumerState<_MetadataDialog> {
   ) {
     final p = context.palette;
     final surTmdb = defaut == null
-        ? 'Selon TMDB'
-        : '${options[defaut] ?? defaut} (TMDB)';
+        ? 'Selon le catalogue'
+        : '${options[defaut] ?? defaut} (catalogue)';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

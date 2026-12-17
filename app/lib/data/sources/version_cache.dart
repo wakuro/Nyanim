@@ -80,6 +80,25 @@ EpisodeSources? _decodeVersions(CachedVersion row) {
 }
 
 extension VersionCache on LocalCatalog {
+  Stream<bool> watchPlayableVostfr(String id, String episodeId) {
+    final db = store.db;
+    final query = db.select(db.vostfrProofs)
+      ..where((p) => p.animeId.equals(id) & p.episodeId.equals(episodeId));
+    return _withExpiry(query.watch()).asyncMap((rows) async {
+      final active = (await store.all())
+          .where((p) => p.active && (localPlayback || !p.isNyaa))
+          .map(_sourceKey)
+          .toSet();
+      final now = DateTime.now().toUtc();
+      return rows.any(
+        (p) =>
+            active.contains(p.source) &&
+            !p.checkedAt.isAfter(now) &&
+            now.difference(p.checkedAt) < _proofLife,
+      );
+    }).distinct();
+  }
+
   // Une référence VF reste un repli, mais une publication VOSTFR exacte
   // impose de consulter à nouveau le fournisseur, même dans la même seconde.
   Future<bool> _needsVostfr(

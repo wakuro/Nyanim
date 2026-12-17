@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/di/providers.dart';
 import '../../../core/result.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../data/sources/metadata.dart';
 import '../../../domain/entities/anime.dart';
 import '../../../domain/entities/episode.dart';
 import '../../../shared/widgets/clay/clay_button.dart';
@@ -13,15 +14,7 @@ import '../catalog_controller.dart';
 
 /// Choisir l'affiche, la bannière ou le logo d'une œuvre.
 ///
-/// TMDB en publie couramment quarante par série : la japonaise, la
-/// française, celle du coffret, celle du streaming. L'application n'en
-/// retenait qu'une, élue par un classement automatique — un classement qui a
-/// souvent raison, et dont on n'avait jamais le droit de discuter.
-///
-/// Les vignettes sont servies par TMDB en basse définition ; seule l'image
-/// retenue est rapatriée, par le serveur, au moment du choix. Télécharger
-/// quarante affiches en pleine résolution pour en faire retenir une serait
-/// plus lent que le service rendu.
+/// Le profil conserve l'URL originale. Les aperçus utilisent le CDN réduit.
 Future<void> showArtworkPicker(
   BuildContext context,
   WidgetRef ref, {
@@ -65,6 +58,10 @@ class _Jeu {
 /// l'écran, elles doivent aussi se comporter pareil.
 abstract class _Source {
   String get titre;
+  String get animeId;
+  bool get publique =>
+      RegExp(r'^(anilist|tmdb:(tv|movie)):[1-9]\d*$').hasMatch(animeId);
+  Future<List<AnimeArtwork>> variantes(MetadataClient client);
   List<_Onglet> get onglets;
 
   /// Deux types occupent-ils le même emplacement ? Retenir une bannière
@@ -80,10 +77,17 @@ abstract class _Source {
   Future<Result<void, AppFailure>> restaurer(WidgetRef ref, String kind);
 }
 
-class _SourceOeuvre implements _Source {
+class _SourceOeuvre extends _Source {
   _SourceOeuvre(this.card);
 
   final AnimeCard card;
+
+  @override
+  String get animeId => card.id;
+
+  @override
+  Future<List<AnimeArtwork>> variantes(MetadataClient client) =>
+      client.artworkChoices(card.id, movie: card.isMovie);
 
   @override
   String get titre => 'Images — ${card.displayTitle}';
@@ -112,7 +116,14 @@ class _SourceOeuvre implements _Source {
         .getAnimeArtwork(card.id);
     return result.map(
       (jeu) => _Jeu(
-        images: jeu.images,
+        images: [
+          for (final i in jeu.images)
+            if (!publique ||
+                i.kind != 'backdrop' ||
+                i.selected ||
+                i.fullUrl == jeu.defaultBannerImageUrl)
+              i,
+        ],
         restaurables: {
           if (jeu.coverImageUrl != jeu.defaultCoverImageUrl) 'poster',
           if (jeu.bannerImageUrl != jeu.defaultBannerImageUrl) 'backdrop',
@@ -152,11 +163,16 @@ class _SourceOeuvre implements _Source {
   }
 }
 
-class _SourceEpisode implements _Source {
+class _SourceEpisode extends _Source {
   _SourceEpisode(this.episode, this.animeId);
 
   final Episode episode;
+  @override
   final String animeId;
+
+  @override
+  Future<List<AnimeArtwork>> variantes(MetadataClient client) =>
+      client.artworkChoices(animeId, episodeId: episode.id);
 
   @override
   String get titre {
@@ -247,6 +263,9 @@ class _ArtworkDialog extends ConsumerStatefulWidget {
 class _ArtworkDialogState extends ConsumerState<_ArtworkDialog> {
   int _onglet = 0;
   _Jeu? _jeu;
+  int _lecture = 0;
+  bool _recherche = false;
+  List<AnimeArtwork> _variantes = const [];
 
   /// Échec du chargement initial : sans grille, il n'y a rien d'autre à
   /// montrer que le message.
@@ -273,14 +292,48 @@ class _ArtworkDialogState extends ConsumerState<_ArtworkDialog> {
   void initState() {
     super.initState();
     _charger();
+    if (widget.source.publique) _chercher();
+  }
+
+  Future<void> _chercher() async {
+    _recherche = true;
+    final images = await widget.source.variantes(ref.read(metadataProvider));
+    if (!mounted) return;
+    setState(() {
+      _recherche = false;
+      _variantes = images;
+      if (_jeu case final jeu?) _jeu = _fusion(jeu);
+    });
+  }
+
+  // Le réseau apporte uniquement les variantes. La sélection et la possibilité
+  // de restaurer viennent toujours de la dernière lecture du profil.
+  _Jeu _fusion(_Jeu jeu) {
+    final images = <(String, String), AnimeArtwork>{};
+    (String, String) key(AnimeArtwork i) => (
+      widget.source is _SourceEpisode ? 'still' : i.kind,
+      artworkFileKey(i.fullUrl),
+    );
+    for (final i in jeu.images) {
+      if (i.selected || !images.containsKey(key(i))) images[key(i)] = i;
+    }
+    for (final i in _variantes) {
+      final k = key(i);
+      images[k] = i.copyWith(selected: images[k]?.selected ?? false);
+    }
+    return _Jeu(
+      images: images.values.toList()..sort(compareArtwork),
+      restaurables: jeu.restaurables,
+    );
   }
 
   Future<void> _charger() async {
+    final lecture = ++_lecture;
     final result = await widget.source.charger(ref);
-    if (!mounted) return;
+    if (!mounted || _lecture != lecture) return;
     result.when(
       ok: (jeu) => setState(() {
-        _jeu = jeu;
+        _jeu = _fusion(jeu);
         _erreurChargement = null;
       }),
       err: (failure) => setState(() {
@@ -297,6 +350,7 @@ class _ArtworkDialogState extends ConsumerState<_ArtworkDialog> {
 
   Future<void> _retenir(AnimeArtwork image) async {
     if (_occupe || image.selected) return;
+    _lecture++;
     setState(() {
       _enCours = image.path;
       _erreurChoix = null;
@@ -336,6 +390,8 @@ class _ArtworkDialogState extends ConsumerState<_ArtworkDialog> {
   }
 
   Future<void> _restaurer(String kind) async {
+    if (_occupe) return;
+    _lecture++;
     setState(() {
       _restauration = true;
       _erreurChoix = null;
@@ -395,44 +451,50 @@ class _ArtworkDialogState extends ConsumerState<_ArtworkDialog> {
                 ],
               ),
               const SizedBox(height: Space.md),
-              Row(
-                children: [
-                  for (var i = 0; i < source.onglets.length; i++) ...[
-                    ClayButton(
-                      label: source.onglets[i].libelle,
-                      onPressed: () => setState(() => _onglet = i),
-                      variant: i == _onglet
-                          ? ClayVariant.primary
-                          : ClayVariant.ghost,
-                    ),
-                    const SizedBox(width: Space.xs),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (var i = 0; i < source.onglets.length; i++) ...[
+                      ClayButton(
+                        label: source.onglets[i].libelle,
+                        onPressed: () => setState(() => _onglet = i),
+                        variant: i == _onglet
+                            ? ClayVariant.primary
+                            : ClayVariant.ghost,
+                      ),
+                      const SizedBox(width: Space.xs),
+                    ],
+                    if (jeu?.restaurables.contains(onglet.kind) ?? false)
+                      ClayButton(
+                        label: 'Restaurer',
+                        icon: Icons.restore_rounded,
+                        variant: ClayVariant.ghost,
+                        onPressed: _occupe
+                            ? null
+                            : () => _restaurer(onglet.kind),
+                      ),
                   ],
-                  const Spacer(),
-                  if (jeu?.restaurables.contains(onglet.kind) ?? false)
-                    ClayButton(
-                      label: 'Restaurer',
-                      icon: Icons.restore_rounded,
-                      variant: ClayVariant.ghost,
-                      onPressed: _occupe ? null : () => _restaurer(onglet.kind),
-                    ),
-                ],
+                ),
               ),
               const SizedBox(height: Space.md),
+              if (_recherche && jeu != null) const LinearProgressIndicator(),
               Expanded(
                 child: _erreurChargement != null
                     ? _Message(texte: _erreurChargement!)
-                    : jeu == null
+                    : jeu == null || images.isEmpty && _recherche
                     ? const Center(child: CircularProgressIndicator())
                     : images.isEmpty
                     ? _Message(
                         texte: onglet.kind == 'still'
-                            ? 'TMDB ne propose aucune vignette pour cet '
+                            ? 'Aucune vignette disponible pour cet '
                                   'épisode. Les bannières de l\'œuvre peuvent '
                                   'en tenir lieu.'
-                            : 'TMDB ne propose aucune variante de ce type '
+                            : 'Aucune variante disponible de ce type '
                                   'pour cette œuvre.',
                       )
                     : GridView.builder(
+                        key: ValueKey(onglet.kind),
                         padding: const EdgeInsets.only(right: Space.xs),
                         gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                           maxCrossAxisExtent: onglet.kind == 'poster'
@@ -440,14 +502,17 @@ class _ArtworkDialogState extends ConsumerState<_ArtworkDialog> {
                               : 300,
                           mainAxisSpacing: Space.sm,
                           crossAxisSpacing: Space.sm,
-                          childAspectRatio: onglet.ratio / 1.18,
+                          mainAxisExtent:
+                              (onglet.kind == 'poster' ? 150 : 270) /
+                                  onglet.ratio +
+                              8 +
+                              MediaQuery.textScalerOf(context).scale(54),
                         ),
                         itemCount: images.length,
                         itemBuilder: (context, i) {
                           final image = images[i];
                           return _Vignette(
                             image: image,
-                            ratio: onglet.ratio,
                             enCours: _enCours == image.path,
                             onTap: _occupe || image.selected
                                 ? null
@@ -542,15 +607,9 @@ class _Statut extends StatelessWidget {
 }
 
 class _Vignette extends StatefulWidget {
-  const _Vignette({
-    required this.image,
-    required this.ratio,
-    required this.enCours,
-    this.onTap,
-  });
+  const _Vignette({required this.image, required this.enCours, this.onTap});
 
   final AnimeArtwork image;
-  final double ratio;
   final bool enCours;
   final VoidCallback? onTap;
 
@@ -565,6 +624,20 @@ class _VignetteState extends State<_Vignette> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final image = widget.image;
+    final host = Uri.tryParse(image.fullUrl)?.host;
+    final origine = switch (host) {
+      'image.tmdb.org' || 'media.themoviedb.org' => 'TMDB',
+      'artworks.thetvdb.com' => 'TVDB',
+      's4.anilist.co' || 's.anilist.co' => 'AniList',
+      null || '' => 'Catalogue',
+      _ => host,
+    };
+    final dimensions = switch ((image.width, image.height)) {
+      (final int w, final int h) => '$w × $h',
+      (final int w, null) => '$w px',
+      _ => null,
+    };
+    final langue = image.lang == 'xx' ? 'sans texte' : image.label;
     final choisie = image.selected;
     final marquee = choisie || widget.enCours;
 
@@ -611,7 +684,7 @@ class _VignetteState extends State<_Vignette> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    SmartImage(url: image.thumbUrl),
+                    SmartImage(url: image.thumbUrl, fit: BoxFit.contain),
                     if (widget.enCours)
                       ColoredBox(
                         color: p.canvas.withValues(alpha: 0.55),
@@ -652,18 +725,23 @@ class _VignetteState extends State<_Vignette> {
             const SizedBox(height: 4),
             Text(
               choisie
-                  ? 'Actuelle · ${image.label}'
+                  ? 'Actuelle · $langue'
                   : widget.enCours
                   ? 'Application…'
-                  : image.width == null
-                  ? image.label
-                  : '${image.label} · ${image.width}px',
+                  : langue,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: marquee ? p.accentGlow : p.textLow,
                 fontWeight: marquee ? FontWeight.w600 : null,
               ),
+            ),
+            Text(
+              dimensions == null ? origine : '$origine · $dimensions',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: p.textMid),
             ),
           ],
         ),

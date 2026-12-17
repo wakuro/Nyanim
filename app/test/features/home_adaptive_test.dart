@@ -19,6 +19,7 @@ import 'package:anima/features/home/widgets/hero_carousel.dart';
 import 'package:anima/features/home/widgets/continue_watching_rail.dart';
 import 'package:anima/features/search/browse_index.dart';
 import 'package:anima/shared/widgets/app_shell.dart';
+import 'package:anima/shared/widgets/media/poster_card.dart';
 import 'package:anima/shared/widgets/media/smart_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -145,6 +146,8 @@ GoRouter _homeRouter({bool withShell = false}) => GoRouter(
   ],
 );
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   const galleryCards = [
     AnimeCard(
       id: 'f',
@@ -435,7 +438,8 @@ void main() {
       ['f', 's', 'y'],
     );
     expect(t.getTopLeft(find.text('Pour toi')).dy, lessThan(700));
-    expect(t.getSize(cover('f').last).width, closeTo(114, 1));
+    expect(cover('f'), findsOneWidget, reason: 'pas de doublon dans le rail');
+    expect(t.getSize(find.byType(PosterCard)).width, closeTo(114, 1));
     expect(find.text('FILM'), findsNothing);
     t.widget<SmartImage>(cover('f').first).onError!('demo://f');
     await t.pumpAndSettle();
@@ -461,6 +465,37 @@ void main() {
     );
   });
 
+  testWidgets(
+    'Galerie seule : une série unique reste accessible sans doublon',
+    (t) async {
+      await mount(
+        t,
+        const HomeScreen(),
+        size: const Size(390, 844),
+        overrides: [
+          homeRepositoryProvider.overrideWithValue(_Repository()),
+          homeRefreshProvider.overrideWith((_) async {}),
+          continueWatchingProvider.overrideWith((_) => Stream.value([])),
+          heroTasteProvider.overrideWith(
+            (_) => HeroTasteController(null, _Catalog()),
+          ),
+          homeSectionsProvider.overrideWith(
+            (_) => Stream.value([
+              HomeSection(
+                key: 'for_you',
+                title: 'Pour toi',
+                items: [galleryCards.first],
+              ),
+            ]),
+          ),
+        ],
+      );
+      expect(find.byType(HeroCarousel), findsOneWidget);
+      expect(cover('f'), findsOneWidget);
+      expect(find.text('Pour toi'), findsNothing);
+    },
+  );
+
   Future<void> mountGallery(WidgetTester t, Size size) async {
     // La police carrée du moteur de test double la largeur des métadonnées.
     await t.runAsync(
@@ -484,10 +519,20 @@ void main() {
         ),
         homeSectionsProvider.overrideWith(
           (_) => Stream.value([
-            const HomeSection(
+            HomeSection(
               key: 'for_you',
               title: 'Pour vous',
-              items: galleryCards,
+              items: [
+                ...galleryCards,
+                for (final id in ['4', '5', '6', 'rail'])
+                  AnimeCard(
+                    id: id,
+                    canonicalTitle: 'Titre $id',
+                    kind: 'tv',
+                    status: 'finished',
+                    coverImageUrl: 'demo://$id',
+                  ),
+              ],
             ),
           ]),
         ),
@@ -509,14 +554,14 @@ void main() {
       ].map(t.getRect).toList();
       expect(positions.first.top, greaterThan(39));
       expect(
-        t.getTopLeft(cover('f').last).dy,
+        t.getTopLeft(cover('rail')).dy,
         lessThan(t.getTopLeft(find.text('Accueil')).dy - 30),
       );
       final feed = find.byType(CustomScrollView).first;
-      final start = t.getTopLeft(cover('f').last).dy;
+      final start = t.getTopLeft(cover('rail')).dy;
       await t.drag(feed, const Offset(0, -180));
       await t.pumpAndSettle();
-      expect(t.getTopLeft(cover('f').last).dy, lessThan(start - 24));
+      expect(t.getTopLeft(cover('rail')).dy, lessThan(start - 24));
       expect(
         t.getTopLeft(feed).dy,
         greaterThanOrEqualTo(positions.last.bottom),
@@ -617,6 +662,30 @@ void main() {
     await t.pump(const Duration(seconds: 3));
     await t.pumpAndSettle();
     expect(find.text('Suzume'), findsOneWidget);
+  });
+  testWidgets('veille légère chaque minute même sans écran accueil', (
+    tester,
+  ) async {
+    final repo = _Local();
+    when(repo.refreshHome).thenAnswer((_) async => const Result.ok([]));
+    final pending = Completer<void>();
+    when(repo.refreshReleases).thenAnswer((_) => pending.future);
+    final container = ProviderContainer(
+      overrides: [homeRepositoryProvider.overrideWithValue(repo)],
+    );
+    container.read(releaseUpdatesProvider);
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pump(const Duration(minutes: 1));
+    verify(repo.refreshReleases).called(1);
+    pending.complete();
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 1));
+    verify(repo.refreshReleases).called(1);
+    verify(repo.refreshHome).called(1);
+    container.dispose();
+    await tester.pump(const Duration(minutes: 1));
+    verifyNever(repo.refreshReleases);
   });
   testWidgets(
     'la session surveille les sorties fenêtre masquée, sans requêtes concurrentes',
@@ -810,13 +879,14 @@ void main() {
       expect(find.textContaining('15:30'), findsOneWidget);
       final y = [
         'À suivre',
+        'Pour toi',
         'Top',
         'Sorties',
         'Saison',
       ].map((s) => t.getTopLeft(find.text(s)).dy).toList();
       expect(y, orderedEquals(y.toList()..sort()));
-      expect(find.text('Voir tout'), findsNWidgets(4));
-      await t.tap(find.text('Voir tout').at(2));
+      expect(find.text('Voir tout'), findsNWidgets(5));
+      await t.tap(find.text('Voir tout').at(3));
       await t.pumpAndSettle();
       expect(find.text('ÉP. 11'), findsOneWidget);
       await t.pageBack();

@@ -203,9 +203,13 @@ Future<_Gallery> _gallery(String source, String path, int? season) =>
         final kind = a['data-image-kind']!;
         final url = a['data-image-url'] ?? '';
         final taggedSeason = a['data-season-number'] ?? a['data-season'];
+        final taggedEpisode = a['data-episode-number'] ?? a['data-episode'];
         final taggedId = a['data-tmdb-id'] ?? a['data-media-id'];
         final taggedType = a['data-media-type']?.toLowerCase();
         if (!_tmdbFile.hasMatch(url) ||
+            (taggedEpisode != null &&
+                (parts.elementAtOrNull(5) != 'episode' ||
+                    parts.elementAtOrNull(6) != taggedEpisode)) ||
             (taggedSeason != null &&
                 (season == null || int.tryParse(taggedSeason) != season)) ||
             (taggedId != null && taggedId != id) ||
@@ -231,11 +235,85 @@ Future<_Gallery> _gallery(String source, String path, int? season) =>
         synopsis: _frenchSynopsis(doc),
         french: _fr(doc),
         images: images,
-        alternatives: const [..._latin, 'ja']
+        alternatives: const ['fr', 'xx', ..._latin, 'ja']
             .where((lang) => doc.getElementById('image_language_$lang') != null)
             .toList(),
       );
     });
+
+({int? season, List<_Visual> images, Set<String> excluded}) _mappedArtwork(
+  _Json? body,
+  String type,
+  _SeasonLink? link, {
+  required bool grouped,
+  bool strict = false,
+}) {
+  final map = body?['mappings'] as _Json? ?? const {};
+  final rows = body?['episodes'];
+  final episodes = rows is _Json
+      ? rows.values.whereType<_Json>()
+      : const <_Json>[];
+  final seasons = {
+    for (final row in episodes)
+      if (_sameShow(row, map)) ?_positive(row['seasonNumber']),
+  };
+  final tvSeason = seasons.length == 1 ? seasons.single : null;
+  final season = type != 'tv'
+      ? null
+      : link == null
+      ? tvSeason
+      : link.season;
+  final images = <_Visual>[];
+  final excluded = {for (final row in episodes) ?_tvdb(row['image'])};
+  final source = body?['images'];
+  if (source is List) {
+    for (final row in source.whereType<_Json>()) {
+      final url = _tvdb(row['url']);
+      if (url == null || !_sameShow(row, map)) continue;
+      final owner = RegExp(r'/(series|movies?)/(\d+)/').firstMatch(url);
+      if (strict &&
+          (owner == null ||
+              map['thetvdb_id'] == null ||
+              excluded.contains(url))) {
+        continue;
+      }
+      // Les films classés en spéciaux héritent parfois de toutes les
+      // images de la série mère, y compris les anciennes URL sans /v4/.
+      if (type == 'movie' && (owner == null || map['thetvdb_id'] == null)) {
+        continue;
+      }
+      if (owner != null &&
+          ((owner[1] == 'series') != (type == 'tv') ||
+              (map['thetvdb_id'] != null &&
+                  owner[2] != '${map['thetvdb_id']}'))) {
+        continue;
+      }
+      if (row['seasonNumber'] != null && row['seasonNumber'] != tvSeason) {
+        continue;
+      }
+      final kind = switch (row['coverType']) {
+        'Clearlogo' when owner != null && url.contains('/clearlogo/') => 'logo',
+        'Fanart' => 'backdrop',
+        'Poster' => 'poster',
+        _ => 'other',
+      };
+      if (grouped && kind == 'poster' && row['seasonNumber'] == null) {
+        continue;
+      }
+      images.add(
+        _Visual(
+          kind,
+          url,
+          _language(_text(row['language'])),
+          _positive(row['width']) ?? 0,
+          _positive(row['height']) ?? 0,
+          tmdb: false,
+        ),
+      );
+    }
+  }
+  return (season: season, images: images, excluded: excluded);
+}
 
 extension _ArtworkLookup on MetadataClient {
   Future<PublicArtwork> _collectArtwork(
@@ -246,65 +324,12 @@ extension _ArtworkLookup on MetadataClient {
     int target, {
     required bool grouped,
   }) async {
-    final map = body?['mappings'] as _Json? ?? const {};
-    final rows = body?['episodes'];
-    final episodes = rows is _Json
-        ? rows.values.whereType<_Json>()
-        : const <_Json>[];
-    final seasons = {
-      for (final row in episodes)
-        if (_sameShow(row, map)) ?_positive(row['seasonNumber']),
-    };
-    final tvSeason = seasons.length == 1 ? seasons.single : null;
-    final season = type != 'tv'
-        ? null
-        : link == null
-        ? tvSeason
-        : link.season;
-    final images = <_Visual>[];
-    final excluded = {for (final row in episodes) ?_tvdb(row['image'])};
-    final source = body?['images'];
-    if (source is List) {
-      for (final row in source.whereType<_Json>()) {
-        final url = _tvdb(row['url']);
-        if (url == null || !_sameShow(row, map)) continue;
-        final owner = RegExp(r'/(series|movies?)/(\d+)/').firstMatch(url);
-        // Les films classés en spéciaux héritent parfois de toutes les
-        // images de la série mère, y compris les anciennes URL sans /v4/.
-        if (type == 'movie' && (owner == null || map['thetvdb_id'] == null)) {
-          continue;
-        }
-        if (owner != null &&
-            ((owner[1] == 'series') != (type == 'tv') ||
-                (map['thetvdb_id'] != null &&
-                    owner[2] != '${map['thetvdb_id']}'))) {
-          continue;
-        }
-        if (row['seasonNumber'] != null && row['seasonNumber'] != tvSeason) {
-          continue;
-        }
-        final kind = switch (row['coverType']) {
-          'Clearlogo' when owner != null && url.contains('/clearlogo/') =>
-            'logo',
-          'Fanart' => 'backdrop',
-          'Poster' => 'poster',
-          _ => 'other',
-        };
-        if (grouped && kind == 'poster' && row['seasonNumber'] == null) {
-          continue;
-        }
-        images.add(
-          _Visual(
-            kind,
-            url,
-            _language(_text(row['language'])),
-            _positive(row['width']) ?? 0,
-            _positive(row['height']) ?? 0,
-            tmdb: false,
-          ),
-        );
-      }
-    }
+    final (:season, :images, :excluded) = _mappedArtwork(
+      body,
+      type,
+      link,
+      grouped: grouped,
+    );
     final base = '/$type/$number';
     var incomplete = false;
     var invalidPage = false;
@@ -340,12 +365,19 @@ extension _ArtworkLookup on MetadataClient {
       ]);
       main ??= galleries.last ?? (season == null ? galleries.first : null);
       // TMDB filtre parfois la galerie par langue côté serveur.
-      if (galleries.first?.alternatives.firstOrNull case final lang?) {
+      if (galleries.first?.alternatives
+              .where((l) => l != 'fr' && l != 'xx')
+              .firstOrNull
+          case final lang?) {
         if (!images.any((i) => i.kind == 'poster' && i.detailed(target))) {
           await load(paths.first, language: lang);
         }
       }
-      alternatives = galleries.last?.alternatives ?? const [];
+      alternatives =
+          galleries.last?.alternatives
+              .where((l) => l != 'fr' && l != 'xx')
+              .toList() ??
+          const [];
     }
     _Visual? poster, banner;
     for (final i in images) {

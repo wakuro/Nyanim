@@ -34,7 +34,9 @@ class SourceQueue {
 
   void _drain() {
     _scheduled = false;
-    while (_running.length < 3 && _pending.isNotEmpty) {
+    // Une place de secours pour la reprise de la fiche ouverte. Les lots et
+    // les cartes restent limités à trois recherches simultanées.
+    while (_running.length < 4 && _pending.isNotEmpty) {
       String? id;
       _Request? next;
       _pending.removeWhere((key, job) {
@@ -52,7 +54,7 @@ class SourceQueue {
         return false;
       });
       final key = id;
-      if (key == null) return;
+      if (key == null || (_running.length == 3 && next!.priority != 0)) return;
       final job = _pending.remove(key)!;
       _running[key] = job.done.future;
       job.done.complete(

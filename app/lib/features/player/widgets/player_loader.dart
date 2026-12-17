@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
-import '../../../shared/widgets/brand_mark.dart';
 import '../../../shared/widgets/clay/clay_button.dart';
+import '../../../shared/widgets/nyanim_loading.dart';
+
+export '../../../shared/widgets/nyanim_loading.dart' show WaitingCat;
 
 /// Avant la première image, seule l'étape réelle est annoncée.
 class PlayerLoader extends StatelessWidget {
@@ -32,7 +34,7 @@ class PlayerLoader extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const RepaintBoundary(child: WaitingCat()),
+                  const WaitingCat(),
                   const SizedBox(height: Space.lg),
                   Semantics(
                     liveRegion: true,
@@ -63,49 +65,4 @@ class PlayerLoader extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Le chat respire doucement, l'étagère reste ancrée.
-class WaitingCat extends StatefulWidget {
-  const WaitingCat({super.key, this.width = 96});
-  final double width;
-
-  @override
-  State<WaitingCat> createState() => _WaitingCatState();
-}
-
-class _WaitingCatState extends State<WaitingCat>
-    with SingleTickerProviderStateMixin {
-  late final _breath = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1450),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context)) {
-      _breath.reset();
-    } else if (!_breath.isAnimating) {
-      _breath.repeat(reverse: true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _breath.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _breath,
-    child: BrandMark(width: widget.width),
-    builder: (_, child) => Transform.scale(
-      alignment: const Alignment(0, .25),
-      scaleY: 1 + .075 * Curves.easeInOut.transform(_breath.value),
-      child: child,
-    ),
-  );
 }

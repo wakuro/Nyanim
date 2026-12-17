@@ -94,7 +94,8 @@ class _ClayTextFieldState extends State<ClayTextField> {
           ),
         ],
         AnimatedContainer(
-          duration: Motion.fast,
+          duration: Motion.duration(context, Motion.fast),
+          curve: Motion.standard,
           decoration: BoxDecoration(
             borderRadius: Radii.rMd,
             boxShadow: _focused

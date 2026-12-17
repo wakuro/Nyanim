@@ -12,6 +12,7 @@ import '../../shared/widgets/clay/clay_surface.dart';
 import '../../shared/widgets/clay/clay_tappable.dart';
 import '../../shared/widgets/media/poster_card.dart';
 import '../../shared/widgets/media/smart_image.dart';
+import '../../shared/widgets/nyanim_loading.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
 import '../browse/phone_catalog.dart';
 import '../catalog/menus/anime_menu.dart';
@@ -97,15 +98,13 @@ class SimulcastScreen extends ConsumerWidget {
           ),
           child: Center(
             child: SingleChildScrollView(
-              child: _PlanningMessage(
-                message: async.isLoading
-                    ? 'Chargement du planning…'
-                    : 'Impossible de charger le planning.',
-                icon: async.isLoading
-                    ? Icons.hourglass_empty_rounded
-                    : Icons.cloud_off_rounded,
-                onRetry: async.isLoading ? null : retry,
-              ),
+              child: async.isLoading
+                  ? const NyanimLoading('Chargement du planning…')
+                  : _PlanningMessage(
+                      message: 'Impossible de charger le planning.',
+                      icon: Icons.cloud_off_rounded,
+                      onRetry: retry,
+                    ),
             ),
           ),
         ),
@@ -188,7 +187,12 @@ class SimulcastScreen extends ConsumerWidget {
             today: today,
             active: actif,
             compact: compact,
-            counts: {for (final d in days) d: byDay[d]!.length},
+            counts: {
+              for (final d in days)
+                d: async.isLoading && byDay[d]!.isEmpty
+                    ? null
+                    : byDay[d]!.length,
+            },
             onSelect: (d) => ref.read(simulcastDayProvider.notifier).state = d,
           );
           final panel = _DayPanel(
@@ -270,7 +274,7 @@ class _WeekRail extends StatefulWidget {
   final DateTime today;
   final DateTime active;
   final bool compact;
-  final Map<DateTime, int> counts;
+  final Map<DateTime, int?> counts;
   final ValueChanged<DateTime> onSelect;
 
   @override
@@ -317,7 +321,7 @@ class _WeekRailState extends State<_WeekRail> {
             isActive: index == selected,
             compact: widget.compact,
             focusNode: _nodes[index],
-            count: widget.counts[day]!,
+            count: widget.counts[day],
             onTap: () => _select(index),
           ),
         ),
@@ -387,7 +391,7 @@ class _DayCard extends StatelessWidget {
   final bool isActive;
   final bool compact;
   final FocusNode focusNode;
-  final int count;
+  final int? count;
   final VoidCallback onTap;
 
   @override
@@ -396,8 +400,10 @@ class _DayCard extends StatelessWidget {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
     final teinte = isActive ? accent : p.textHigh;
+    final summary = count == null ? 'chargement en cours' : _episodes(count!);
     final label =
-        '${_dayLabel(day)} ${_dateLabel(day)}, ${isToday ? "aujourd’hui, " : ""}${_episodes(count)}';
+        '${_dayLabel(day)} ${_dateLabel(day)}, ${isToday ? "aujourd’hui, " : ""}$summary';
+    final duration = Motion.duration(context, Motion.fast);
 
     if (AppShell.isPhone(context)) {
       final ink = isActive ? theme.colorScheme.onPrimary : p.textHigh;
@@ -409,7 +415,9 @@ class _DayCard extends StatelessWidget {
           semanticLabel: label,
           hoverLift: 0,
           builder: (_, hovered, _) => ExcludeSemantics(
-            child: Container(
+            child: AnimatedContainer(
+              duration: duration,
+              curve: Motion.standard,
               alignment: Alignment.center,
               constraints: const BoxConstraints(minHeight: 64),
               padding: const EdgeInsets.symmetric(vertical: Space.xs),
@@ -459,9 +467,7 @@ class _DayCard extends StatelessWidget {
         hoverLift: 0,
         builder: (context, hovered, _) => ExcludeSemantics(
           child: AnimatedContainer(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : Motion.fast,
+            duration: duration,
             curve: Motion.standard,
             padding: const EdgeInsets.symmetric(vertical: Space.xxs),
             decoration: BoxDecoration(
@@ -567,7 +573,7 @@ class _DayCard extends StatelessWidget {
 class _Count extends StatelessWidget {
   const _Count({required this.value, required this.active});
 
-  final int value;
+  final int? value;
   final bool active;
 
   @override
@@ -588,7 +594,11 @@ class _Count extends StatelessWidget {
         color: active ? p.accentSoft : p.surfaceHigh,
       ),
       child: Text(
-        value == 0 ? '—' : '$value',
+        value == null
+            ? '…'
+            : value == 0
+            ? '—'
+            : '$value',
         textAlign: TextAlign.center,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -722,17 +732,15 @@ class _DayPanel extends StatelessWidget {
 }
 
 class _PlanningMessage extends StatelessWidget {
-  factory _PlanningMessage.emptyDay({
-    required bool loading,
-    required bool isToday,
-  }) => _PlanningMessage(
-    message: loading
-        ? 'Chargement du planning…'
-        : isToday
-        ? "Rien ne sort aujourd'hui."
-        : 'Rien ne sort ce jour-là.',
-    icon: loading ? Icons.hourglass_empty_rounded : Icons.nights_stay_outlined,
-  );
+  static Widget emptyDay({required bool loading, required bool isToday}) =>
+      loading
+      ? const NyanimLoading('Chargement du planning…')
+      : _PlanningMessage(
+          message: isToday
+              ? "Rien ne sort aujourd'hui."
+              : 'Rien ne sort ce jour-là.',
+          icon: Icons.nights_stay_outlined,
+        );
 
   const _PlanningMessage({
     required this.message,
@@ -793,7 +801,7 @@ class _EpisodeRow extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
     final theme = Theme.of(context);
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final reduced = Motion.reduced(context);
     final duration = reduced ? Duration.zero : Motion.base;
     final id = entry.anime.id;
     if (publicWork(id)) ref.watch(cardArtworkProvider(id));

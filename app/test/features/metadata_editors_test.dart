@@ -174,6 +174,42 @@ void main() {
     );
 
     testWidgets(
+      '$name : effacer son titre ne réinitialise aucune autre correction',
+      (t) async {
+        await open(t);
+        if (episode) {
+          when(
+            () => repo.setEpisodeOverride(
+              'e',
+              animeId: 'a',
+              reset: any(named: 'reset'),
+            ),
+          ).thenAnswer((_) async => const Result.ok(null));
+        } else {
+          when(() => repo.setAnimeOverride('a', reset: any(named: 'reset')))
+              .thenAnswer((_) async => const Result.ok(null));
+        }
+        await t.enterText(find.byType(TextField).first, '');
+        await _tap(t, find.text('Enregistrer'));
+        final changed = episode
+            ? verify(
+                () => repo.setEpisodeOverride(
+                  'e',
+                  animeId: 'a',
+                  reset: captureAny(named: 'reset'),
+                ),
+              )
+            : verify(
+                () => repo.setAnimeOverride(
+                  'a',
+                  reset: captureAny(named: 'reset'),
+                ),
+              );
+        expect(changed.captured.single, ['title']);
+      },
+    );
+
+    testWidgets(
       '$name : les actions sont accessibles à 320 × 640, texte 200 %',
       (t) async {
         await open(t, narrow: true);

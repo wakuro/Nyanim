@@ -90,6 +90,25 @@ Future<ProviderContainer> _open(
 
 void main() {
   testWidgets(
+    'Le filtre attend les fiches avant de conclure à une liste vide',
+    (t) async {
+      await _open(
+        t,
+        states: () => Stream.value([_state]),
+        cards: () => const Stream.empty(),
+        overrides: [
+          libraryKindProvider.overrideWith((_) => LibraryKind.movies),
+        ],
+      );
+      expect(find.text('Récupération des titres et affiches…'), findsOneWidget);
+      expect(find.text('Aucun titre ne correspond'), findsNothing);
+      await t.tap(find.text('Tout'));
+      await t.pumpAndSettle();
+      expect(find.text('Œuvre suivie'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'Un titre en pause reste accessible sans cocher un autre statut',
     (t) async {
       await _open(

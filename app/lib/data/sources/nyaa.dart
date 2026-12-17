@@ -16,6 +16,7 @@ import '../../domain/version_policy.dart';
 part 'nyaa_availability.dart';
 part 'nyaa_release.dart';
 part 'nyaa_tracks.dart';
+part 'nyaa_updates.dart';
 
 // Les flux, pages et fiches partagent trois places. Une demande interactive
 // peut promouvoir une requête déjà en attente sans la lancer deux fois.
@@ -99,7 +100,11 @@ class NyaaClient {
         if (items.isNotEmpty) {
           _recent.remove(key);
           _recent[key] = (
-            until: DateTime.now().add(const Duration(minutes: 2)),
+            until: DateTime.now().add(
+              uploader == preferredGroup && query == null && page == null
+                  ? const Duration(seconds: 45)
+                  : const Duration(minutes: 2),
+            ),
             items: items,
           );
           if (_recent.length > 24) _recent.remove(_recent.keys.first);
@@ -362,50 +367,31 @@ class NyaaClient {
               (episode.episodeNumber == 1 ? episode.airDate?.year : null) ??
               anime.seasonYear
         : anime.seasonYear;
-    final aliases = [
-      anime.titleEnglish,
-      anime.canonicalTitle,
-      anime.titleRomaji,
-      anime.titleFr,
-      anime.titleNative,
-    ].nonNulls.map(_baseTitle).toSet();
+    final work = _Work.forAnime(anime, expectedYear);
+    final aliases = work.titles.values.toSet();
     // AniList publie aussi des fiches indépendantes pour les suites. Seul
     // un numéro explicite et non contradictoire permet de changer de saison.
     final broadcast = movie ? null : numbering;
     String? partQuery;
     final episodeNumber = broadcast?.episode ?? episode.episodeNumber;
     var seasonNumber = broadcast?.season ?? episode.seasonNumber;
-    if (!movie && episode.seasonNumber == 1 && anime.numberOfSeasons == 1) {
-      final hints = aliases
-          .map(_season.firstMatch)
-          .nonNulls
-          .where(
-            (m) =>
-                m.start > 0 && (m.end == m.input.length || broadcast != null),
-          )
-          .toList();
-      final numbers = hints.map((m) => int.parse(m[1] ?? m[2]!)).toSet();
-      if (numbers.length == 1 &&
-          numbers.single >= 1 &&
-          (broadcast == null || numbers.single == broadcast.season)) {
-        seasonNumber = numbers.single;
-        aliases.addAll(
-          hints.map((m) => _baseTitle(m.input.substring(0, m.start))),
-        );
+    if (!movie) {
+      final standalone =
+          episode.seasonNumber == 1 &&
+          (anime.numberOfSeasons ?? 1) == 1 &&
+          !anime.seasons.any((s) => s.seasonNumber > 1);
+      if (standalone && broadcast == null && work.seasons.isNotEmpty) {
+        seasonNumber = work.season;
       }
-      if (broadcast != null && seasonNumber > 1) {
-        final roots = aliases
-            .where((s) => s.contains(RegExp(r'[:：]|\s[-–—]\s')))
-            .map((s) => s.split(RegExp(r'[:：]|\s[-–—]\s')).first.trim())
-            .where((s) => s.length >= 4)
-            .toList();
+      if (work.ambiguous ||
+          (work.seasons.isNotEmpty && work.season != seasonNumber) ||
+          (work.requiresMapping && broadcast == null) ||
+          (broadcast != null && (seasonNumber < 1 || episodeNumber < 1))) {
+        return EpisodeSources(episodeId: episode.id);
+      }
+      if (broadcast != null) {
+        final roots = work.mappedRoots(seasonNumber).values;
         aliases.addAll(roots);
-        aliases.addAll(
-          aliases
-              .where((s) => s.contains(':') && s.contains(' - '))
-              .map((s) => s.split(' - ').first.trim())
-              .toList(),
-        );
         final start = episodeNumber - episode.episodeNumber + 1;
         if (roots.isNotEmpty && start > 0) {
           partQuery = _seasonQuery(roots.first, seasonNumber, start);
@@ -418,6 +404,16 @@ class NyaaClient {
         ? null
         : _absolute(anime, episode);
     final keys = aliases.map(_key).where((s) => s.isNotEmpty).toSet();
+    bool matches(_Release release) =>
+        (release.part == null || work.parts.contains(release.part)) &&
+        release.matches(
+          keys,
+          seasonNumber,
+          episodeNumber,
+          absolute,
+          movie,
+          expectedYear,
+        );
     final titles = aliases
         .map(_searchTitle)
         .where((s) => s.isNotEmpty)
@@ -432,7 +428,12 @@ class NyaaClient {
       // Les flux sont bornés : cibler l'épisode même pour une longue série.
       final markers = {
         '${season}E$number',
+        if (seasonNumber < 10) 'S${seasonNumber}E$number',
+        if (episodeNumber < 10) 'S${seasonNumber}E$episodeNumber',
+        '${seasonNumber}x$number',
         if (absolute != null) 'EP${padded(absolute)}',
+        if (absolute != null && absolute < 100)
+          'EP${absolute.toString().padLeft(3, '0')}',
       };
       // Nyaa interprète un titre unique entre guillemets suivi d'un OU
       // également entre guillemets comme une seule disjonction.
@@ -458,14 +459,7 @@ class NyaaClient {
           .expand((e) => e.items)
           .where((r) => r.confirmedFor.contains(anime.id));
       for (final release in [...cached, ...?published]) {
-        if (release.matches(
-          keys,
-          seasonNumber,
-          episodeNumber,
-          absolute,
-          movie,
-          expectedYear,
-        )) {
+        if (matches(release)) {
           found[release.hash] = release;
         }
       }
@@ -509,14 +503,7 @@ class NyaaClient {
           final releases = await feed;
           succeeded = true;
           for (final release in releases) {
-            if (!release.matches(
-              keys,
-              seasonNumber,
-              episodeNumber,
-              absolute,
-              movie,
-              expectedYear,
-            )) {
+            if (!matches(release)) {
               continue;
             }
             final previous = found[release.hash];

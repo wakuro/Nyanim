@@ -136,6 +136,229 @@ void main() {
   String details(String key, String text) =>
       '<div>Info hash:</div><div><kbd>${key * 40}</kbd></div><div id="torrent-description">$text</div>';
 
+  test('alias complets, saisons compactes et séparateurs de titres', () async {
+    final client = _client(
+      (_) => [
+        'Blue Box / Ao no Hako 2x10',
+        'Ao no Hako | Blue Box S2 EP10',
+        'Another S02E10 1080p (VOSTFR, Ao no Hako 2nd Season) [AB012345]',
+        'Another S02E10 1080p (VOSTFR, Ao no Hako 3rd Season)',
+        'Another S02E10 1080p (VOSTFR, Blue Box Season 2 Extra)',
+        'Blue Box 1x10',
+        'Blue Box / Ao no Hako 2x11',
+        'Blue Box Extra | Another S02E10',
+      ].indexed.map((e) => _item('${e.$2} VOSTFR', '${e.$1}')).join(),
+    );
+    final result = await client.sources(_blue, _episode, _prefs);
+    expect(
+      result.candidates.map((s) => s.infoHash[0]),
+      unorderedEquals(['0', '1', '2']),
+    );
+    expect(await client.available([card], _unknown), {card.id});
+  });
+
+  test(
+    'requêtes groupées avec romanisation longue et repères sans zéro',
+    () async {
+      const show = Anime(
+        id: 'show',
+        canonicalTitle: 'Titre français',
+        titleRomaji: 'Mahō Shōjo Season 2',
+        kind: 'tv',
+        status: 'finished',
+        episodes: [],
+      );
+      final requests = <Uri>[];
+      final client = _client((uri) {
+        requests.add(uri);
+        final query = uri.queryParameters['q']!;
+        if (!query.contains('"Mahou Shoujo"')) return '';
+        if (query.contains('S2E07') || query.contains('vostfr|subfrench')) {
+          return _item('Mahou Shoujo S2E07 SUBFRENCH', 'a') +
+              _item('Mahou Shoujo Extra S2E07 VOSTFR', 'b') +
+              _item('Mahou Shoujo S2E17 VOSTFR', 'c');
+        }
+        return '';
+      });
+      final result = await client.sources(show, seventh, _prefs);
+      expect(result.candidates.map((s) => s.infoHash[0]), ['a']);
+      expect(result.defaultSource?.releaseGroup, 'Tsundere-Raws');
+      expect(requests, hasLength(2));
+      expect(
+        await client.available([
+          const AnimeCard(
+            id: 'show',
+            canonicalTitle: 'Titre français',
+            titleRomaji: 'Mahō Shōjo Season 2',
+            kind: 'tv',
+            status: 'finished',
+          ),
+        ], _unknown),
+        {'show'},
+      );
+    },
+  );
+
+  test(
+    'une partie ou un spécial après les tags ne désigne pas la saison complète',
+    () async {
+      final client = _client(
+        (_) =>
+            _item('Blue Box S02 1080p VOSTFR [Part 1]', 'a') +
+            _item('Blue Box S02 1080p VOSTFR [OVA]', 'b') +
+            _item('Blue Box S02 1080p VOSTFR [E01-09]', 'c') +
+            _item('Blue Box S02E10 1080p VOSTFR [Special]', 'd'),
+      );
+      expect(
+        (await client.sources(_blue, _episode, _prefs)).candidates,
+        isEmpty,
+      );
+      expect(await client.available([card], _unknown), isEmpty);
+    },
+  );
+
+  test(
+    'double numérotation seulement si les deux valeurs concordent',
+    () async {
+      final client = _client(
+        (_) =>
+            [
+                  'Blue Box S02E10 (35)',
+                  'Blue Box S02E10 [EP035]',
+                  'Blue Box S02E10 (36)',
+                  'Blue Box S02E09 (35)',
+                  'Blue Box S02E35',
+                  'Blue Box EP10',
+                  'Blue Box EP35.5',
+                  'Blue Box S02E10 + E11',
+                  'Blue Box EP035',
+                ].indexed
+                .map(
+                  (e) => _item('${e.$2} VOSTFR', '${e.$1}', published: ago(1)),
+                )
+                .join(),
+      );
+      final exact = await client.sources(_blue, _episode, _prefs);
+      expect(
+        exact.candidates.map((s) => s.infoHash[0]),
+        unorderedEquals(['0', '1', '8']),
+      );
+      final calendar = _calendar({card: 10}, ago(2));
+      expect((await client.published(calendar, _unknown)).items, isEmpty);
+      expect(await client.available([card], _unknown), isEmpty);
+      Future<BroadcastNumbering?> mapping(String id) async {
+        final n = int.parse(id.split(':e').last);
+        return (season: 2, episode: n, absolute: n + 25);
+      }
+
+      expect((await client.published(calendar, mapping)).episodeNumbers, {
+        card.id: 10,
+      });
+      expect(await client.available([card], mapping), {card.id});
+    },
+  );
+
+  test(
+    'partie française, alias court et saison vérifiée à la lecture',
+    () async {
+      const show = Anime(
+        id: 'part',
+        canonicalTitle: 'Blue Box Saison 2 Partie 2',
+        titleRomaji: 'Ao no Hako',
+        kind: 'tv',
+        status: 'finished',
+        episodes: [],
+      );
+      final part = _card(show.id, show.canonicalTitle, alias: show.titleRomaji);
+      final client = _client(
+        (_) => [
+          'Ao no Hako S01E07',
+          'Ao no Hako S02E07',
+          'Blue Box S02E19',
+          'Blue Box S02 Part 2 E19',
+          'Blue Box S02 Part 1 E19',
+          'Blue Box S02 Part 2 E07',
+          'Blue Box S02 Part 2',
+          'Blue Box EP44',
+        ].indexed.map((e) => _item('${e.$2} VOSTFR', '${e.$1}')).join(),
+      );
+      expect(await client.available([part], _unknown), isEmpty);
+      expect((await client.sources(show, seventh, _prefs)).candidates, isEmpty);
+      expect(
+        (await client.sources(
+          show,
+          seventh,
+          _prefs,
+          numbering: (season: 1, episode: 7, absolute: 7),
+        )).candidates,
+        isEmpty,
+      );
+      final exact = await client.sources(
+        show,
+        seventh,
+        _prefs,
+        numbering: (season: 2, episode: 19, absolute: 44),
+      );
+      expect(
+        exact.candidates.map((s) => s.infoHash[0]),
+        unorderedEquals(['2', '3', '7']),
+      );
+    },
+  );
+
+  test(
+    'un alias contradictoire ne peut pas imposer une autre saison',
+    () async {
+      const show = Anime(
+        id: 'show',
+        canonicalTitle: 'Blue Box Season 2',
+        titleEnglish: 'Blue Box',
+        titleRomaji: 'Ao no Hako 3rd Season',
+        kind: 'tv',
+        status: 'finished',
+        numberOfSeasons: 1,
+        episodes: [],
+      );
+      final client = _client((_) => _item('Blue Box S02E07 VOSTFR', 'a'));
+      expect(
+        (await client.sources(
+          show,
+          seventh,
+          _prefs,
+          numbering: (season: 2, episode: 7, absolute: 32),
+        )).candidates,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'un sous-titre après la saison exige une correspondance de diffusion',
+    () async {
+      const show = Anime(
+        id: 'arc',
+        canonicalTitle: 'Blue Box Season 2 - New Arc',
+        kind: 'tv',
+        status: 'finished',
+        numberOfSeasons: 1,
+        episodes: [],
+      );
+      final client = _client((_) => _item('Blue Box S02E07 VOSTFR', 'a'));
+      expect((await client.sources(show, seventh, _prefs)).candidates, isEmpty);
+      expect(
+        await client.available([_card(show.id, show.canonicalTitle)], _unknown),
+        isEmpty,
+      );
+      final exact = await client.sources(
+        show,
+        seventh,
+        _prefs,
+        numbering: (season: 2, episode: 7, absolute: 32),
+      );
+      expect(exact.defaultSource?.infoHash, 'a' * 40);
+    },
+  );
+
   test(
     'les preuves arrivent avant le flux lent, une seule fois et sans homonyme',
     () async {
