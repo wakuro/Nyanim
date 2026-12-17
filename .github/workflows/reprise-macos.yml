@@ -1,0 +1,24 @@
+name: Reprendre macOS pour le build 22
+
+on:
+  push:
+    branches: [ci/reprise-macos-22]
+
+permissions:
+  actions: write
+
+jobs:
+  reprise:
+    if: github.repository == 'wakuro/Nyanim'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Relancer uniquement le job macOS annulé et la publication associée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          job="repos/$GITHUB_REPOSITORY/actions/jobs/154547403645"
+          gh api "$job" | jq -e '
+            .head_sha == "41295781b9e1f65830fbf1054dfa38a2cb976301" and
+            .run_id == 50122270147 and .conclusion == "cancelled" and
+            .name == "macos / Nyanim.app (Apple Silicon)"'
+          gh api --method POST "$job/rerun"
