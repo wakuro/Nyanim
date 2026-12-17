@@ -9,6 +9,8 @@ on:
       - 'app/ios/**'
       - 'app/android/**'
       - 'app/mobile_stream/**'
+      - 'app/tool/mpv_test.sh'
+      - 'app/test/data/local_torrent_engine_test.dart'
       - 'app/pubspec.*'
       - '.github/workflows/build-mobile.yml'
   workflow_dispatch:
@@ -55,6 +57,11 @@ jobs:
           cache: true
       - run: flutter pub get --enforce-lockfile
       - run: dart run build_runner build
+      - name: Vérifier la lecture, la reprise et les pistes avec libmpv
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libmpv2 ffmpeg
+          bash tool/mpv_test.sh
       - name: Compiler et contrôler l’APK de test
         run: |
           flutter build apk --no-pub --release --target-platform android-arm64 --build-name="$VERSION" --build-number="$BUILD_NUMBER"
@@ -63,6 +70,11 @@ jobs:
           "$tools/apksigner" verify "$apk"
           "$tools/aapt" dump permissions "$apk" | grep -F 'android.permission.INTERNET'
           unzip -t "$apk" assets/flutter_assets/assets/branding/nyanim-mark.png lib/arm64-v8a/libmpv.so lib/arm64-v8a/libnyanim.so
+          unzip -p "$apk" lib/arm64-v8a/libmpv.so > "$RUNNER_TEMP/libmpv.so"
+          nm -D --defined-only "$RUNNER_TEMP/libmpv.so" > "$RUNNER_TEMP/mpv-symbols.txt"
+          for symbol in mpv_create mpv_initialize mpv_command mpv_render_context_create; do
+            grep -E " T $symbol$" "$RUNNER_TEMP/mpv-symbols.txt"
+          done
           unzip -Z1 "$apk" > "$RUNNER_TEMP/entries.txt"
           for asset in assets/welcome/*.webp; do
             grep -Fxq "assets/flutter_assets/$asset" "$RUNNER_TEMP/entries.txt"
@@ -106,6 +118,12 @@ jobs:
         run: |
           flutter build ios --release --no-codesign --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER"
           bundle=build/ios/iphoneos/Runner.app
+          mpv="$bundle/Frameworks/Mpv.framework/Mpv"
+          test -s "$mpv"
+          nm -gU "$mpv" > "$RUNNER_TEMP/mpv-symbols.txt"
+          for symbol in mpv_create mpv_initialize mpv_command mpv_render_context_create; do
+            grep -E " T _$symbol$" "$RUNNER_TEMP/mpv-symbols.txt"
+          done
           nm -gU "$bundle/Runner" > "$RUNNER_TEMP/symbols.txt"
           grep -F '_NyanimStart' "$RUNNER_TEMP/symbols.txt"
           grep -F '_NyanimStop' "$RUNNER_TEMP/symbols.txt"

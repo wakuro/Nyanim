@@ -354,6 +354,8 @@ doit contenir `node` (ou `node.exe`), `server.js`, `video.js`, `package.json`
 et les `node_modules` de `server/streamer` installés pour la machine avec
 Node 22. Une application sans moteur empaqueté affiche une erreur de lecture.
 
+La lecture nécessite **libmpv** via `NativePlayer` de `media_kit`. Sous Linux, avec `libmpv2` et `ffmpeg` installés, `bash tool/mpv_test.sh` génère une vidéo de test puis vérifie le décodage H.264, le choix VOSTFR, le passage à la VF et le déplacement dans la vidéo avec libmpv. Si les deux variables `NYANIM_TEST_MOBILE` et `NYANIM_TEST_RUNTIME` sont définies, le test passe aussi par le flux HTTP du moteur mobile.
+
 Pour les appareils mobiles, installez Go (version indiquée dans `mobile_stream/go.mod`). Depuis `app/`, avant la compilation Flutter, exécutez `bash mobile_stream/build.sh android` avec `ANDROID_HOME` et le NDK 28.2.13676358, ou `bash mobile_stream/build.sh ios` sur Mac avec Xcode pour un iPhone ARM64. Le simulateur iOS n'embarque pas le moteur. Le script produit des bibliothèques locales ignorées par Git.
 
 `go -C mobile_stream test -tags nosqlite,purego_utp ./...` vérifie la sélection dans les lots. Pour le test de lecture sur Linux, compilez `go -C mobile_stream build -tags nosqlite,purego_utp -buildmode=c-shared -o /tmp/libnyanim.so .`. Lancez `flutter test test/data/local_torrent_engine_test.dart` avec `NYANIM_TEST_MOBILE=/tmp/libnyanim.so`, `NYANIM_TEST_RUNTIME` pointant vers le moteur Node installé et `NYANIM_TEST_FILM` pointant vers un court MKV de test de plus de trois secondes. Ce test compare le décodage FFmpeg du fichier et du flux après un déplacement.

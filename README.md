@@ -31,7 +31,7 @@ En bas d’une fiche de film, fais défiler **Films similaires** pour découvrir
 
 ## Reprendre un épisode
 
-La fiche indique où tu t’es arrêté et les versions disponibles pour chaque épisode. Nyanim commence à chercher les sources dès l’ouverture de la fiche. Tu peux choisir la VF par défaut ou changer de version en cours de lecture sans perdre ta place.
+Nyanim utilise **mpv** pour tous les épisodes et films, sur téléphone comme sur ordinateur. La fiche indique où tu t’es arrêté et les versions disponibles pour chaque épisode. Nyanim commence à chercher les sources dès l’ouverture de la fiche. Tu peux choisir la VF par défaut ou changer de version en cours de lecture sans perdre ta place.
 
 Dès que **Passer le générique de fin** apparaît, l’épisode ou le film est marqué comme vu. Sans générique identifié, Nyanim attend la fin de la vidéo. Si un autre animé similaire est disponible en VOSTFR, sa lecture démarre après 15 secondes. Choisis **Annuler** pour rester sur le générique ou **Retour** pour retrouver l’accueil à jour.
 

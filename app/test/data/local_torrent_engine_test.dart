@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anima/data/local/local_torrent_engine.dart';
+import 'package:anima/features/player/player_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
 
 final _runtime = Platform.environment['NYANIM_TEST_RUNTIME'];
 final _mobile = Platform.environment['NYANIM_TEST_MOBILE'];
@@ -77,6 +79,49 @@ void main() {
   }, skip: _runtime == null || _mobile == null);
 
   final film = Platform.environment['NYANIM_TEST_FILM'];
+  final mpvFilm = Platform.environment['NYANIM_TEST_MPV_FILM'];
+  test('libmpv décode la vidéo en VOSTFR puis bascule en VF', () async {
+    MediaKit.ensureInitialized();
+    var media = mpvFilm!;
+    if (_runtime != null && _mobile != null) {
+      final engine = LocalTorrentEngine(nativeLibrary: _mobile);
+      addTearDown(engine.dispose);
+      final magnet = await _seed(jsonEncode(media));
+      final result = await engine.prepare(magnet, season: 1, episode: 1);
+      expect(result.errorOrNull, isNull);
+      media = result.valueOrNull!.url;
+    }
+    final session = PlayerSession('film');
+    final player = session.player;
+    addTearDown(player.dispose);
+    final mpv = player.platform as NativePlayer;
+    expect(await mpv.getProperty('mpv-version'), contains('mpv'));
+    await mpv.setProperty('ao', 'null');
+    // En test sans écran, reproduire l'activation vidéo du VideoController.
+    await mpv.setProperty('vid', 'auto');
+    await session.open(
+      media,
+      startAt: 1,
+      language: 'ja',
+      advertised: const ['ja', 'fr'],
+    );
+    await player.stream.position
+        .firstWhere((p) => p.inMilliseconds > 1300)
+        .timeout(const Duration(seconds: 10));
+    expect(await mpv.getProperty('video-format'), 'h264');
+    expect(await mpv.getProperty('video-params/w'), '320');
+    expect(await mpv.getProperty('track-list/count'), '4');
+    expect(await mpv.getProperty('sid'), '1');
+    expect(await mpv.getProperty('aid'), '1');
+    expect(await session.switchInlineAudioTrack('fr'), isTrue);
+    expect(await mpv.getProperty('aid'), '2');
+    expect(await mpv.getProperty('sid'), 'no');
+    await player.seek(const Duration(seconds: 3));
+    await player.stream.position
+        .firstWhere((p) => p.inMilliseconds > 3200)
+        .timeout(const Duration(seconds: 10));
+  }, skip: mpvFilm == null);
+
   test('le moteur mobile sert une vidéo décodable avec reprise', () async {
     final engine = LocalTorrentEngine(nativeLibrary: _mobile);
     addTearDown(engine.dispose);

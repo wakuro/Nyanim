@@ -133,10 +133,14 @@ class PlayerSession {
     : player =
           backend ??
           Player(
-            configuration: const PlayerConfiguration(
-              libass: true,
-              libassAndroidFont: 'assets/fonts/Inter.ttf',
-              libassAndroidFontName: 'Inter',
+            // Toutes les sources, y compris les API personnelles, passent
+            // explicitement par libmpv sur chaque plateforme native.
+            platformPlayer: NativePlayer(
+              configuration: const PlayerConfiguration(
+                libass: true,
+                libassAndroidFont: 'assets/fonts/Inter.ttf',
+                libassAndroidFontName: 'Inter',
+              ),
             ),
           ) {
     _clientSessionId = 'session-${DateTime.now().microsecondsSinceEpoch}';
