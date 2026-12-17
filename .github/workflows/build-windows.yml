@@ -1,7 +1,11 @@
 name: Build Windows
 
 on:
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -10,6 +14,8 @@ jobs:
   windows:
     name: Nyanim Windows x64 (Release)
     runs-on: windows-2025
+    env:
+      VERSION: ${{ inputs.version }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
@@ -52,7 +58,7 @@ jobs:
           $env:NYANIM_TEST_RUNTIME = $env:NYANIM_STREAMER_DIR
           flutter test --no-pub test/data/local_torrent_engine_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter build windows --release --no-pub --build-name=1.0.2 --build-number=$env:GITHUB_RUN_NUMBER
+          flutter build windows --release --no-pub
       - name: Contrôler et archiver le build de test
         working-directory: app
         shell: pwsh
@@ -61,6 +67,9 @@ jobs:
           $runtime = Join-Path $bundle 'data/nyanim-streamer'
           if (!(Test-Path "$bundle/Nyanim.exe") -or !(Test-Path "$runtime/server.js")) {
             throw 'Le build Windows ou son moteur WebTorrent est absent.'
+          }
+          if (!(Test-Path "$bundle/libmpv-2.dll" -PathType Leaf)) {
+            throw 'Le lecteur mpv est absent.'
           }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -77,9 +86,9 @@ jobs:
           Copy-Item ../server/streamer/desktop.test.js $env:NYANIM_STREAMER_DIR
           node --test "$env:NYANIM_STREAMER_DIR/desktop.test.js"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path "$bundle/*" -DestinationPath "$env:RUNNER_TEMP/Nyanim-1.0.2-Windows-x64.zip"
+          Compress-Archive -Path "$bundle/*" -DestinationPath "$env:RUNNER_TEMP/Nyanim-$env:VERSION-Windows-x64.zip"
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/Nyanim-1.0.2-Windows-x64.zip
+          path: ${{ runner.temp }}/Nyanim-${{ env.VERSION }}-Windows-x64.zip
           archive: false
           if-no-files-found: error

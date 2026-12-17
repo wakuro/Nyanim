@@ -6,8 +6,6 @@ import 'package:anima/data/remote/api_client.dart';
 import 'package:anima/domain/entities/anime.dart';
 import 'package:anima/domain/entities/user_anime_state.dart';
 import 'package:anima/domain/repositories/auth_repository.dart';
-import 'package:anima/features/auth/login_screen.dart';
-import 'package:anima/features/auth/register_screen.dart';
 import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/library/library_screen.dart';
 import 'package:anima/features/profile/profile_screen.dart';
@@ -49,11 +47,6 @@ void main() {
         GoRoute(
           path: '/profile',
           builder: (_, _) => const Scaffold(body: ProfileScreen()),
-        ),
-        GoRoute(path: '/auth/login', builder: (_, _) => const LoginScreen()),
-        GoRoute(
-          path: '/auth/register',
-          builder: (_, _) => const RegisterScreen(),
         ),
         GoRoute(path: '/home', builder: (_, _) => const Text('Accueil local')),
         GoRoute(path: '/settings', builder: (_, _) => const Text('Réglages')),
@@ -144,40 +137,35 @@ void main() {
     },
   );
 
-  testWidgets('invité : bilan local sans /auth/me et connexion facultative', (
-    t,
-  ) async {
+  testWidgets('bilan local sans /auth/me ni connexion', (t) async {
     await open(t);
     expect(accountClients, 0);
     expect(find.text('Profil local'), findsOneWidget);
-    expect(find.text('Mode invité'), findsOneWidget);
+    expect(find.text('Mon profil'), findsOneWidget);
     expect(find.textContaining('enregistrés sur cet appareil'), findsOneWidget);
     expect(find.text('42'), findsOneWidget);
     expect(find.text('Se déconnecter'), findsNothing);
     expect(find.text(importLabel), findsNothing);
-    await tap(t, 'Se connecter');
-    expect(find.byType(LoginScreen), findsOneWidget);
-    expect(find.text('Continuer sans compte'), findsOneWidget);
-    await tap(t, 'Pas encore de compte ? En créer un');
-    expect(find.byType(RegisterScreen), findsOneWidget);
-    await tap(t, 'Continuer sans compte');
-    expect(find.text('Accueil local'), findsOneWidget);
+    expect(find.text('Se connecter'), findsNothing);
+    expect(find.text('Créer un compte'), findsNothing);
     verifyNoMoreInteractions(auth);
   });
 
-  testWidgets('inscription accessible depuis le profil invité', (t) async {
+  testWidgets('une adresse de développement ne réactive pas les comptes', (
+    t,
+  ) async {
     await open(t, server: 'http://localhost:8000');
-    await tap(t, 'Créer un compte');
-    expect(find.byType(RegisterScreen), findsOneWidget);
+    expect(find.text('Créer un compte'), findsNothing);
+    expect(find.text('Se connecter'), findsNothing);
+    expect(accountClients, 0);
     verifyNoMoreInteractions(auth);
   });
 
   testWidgets(
-    'sans serveur, le profil propose la configuration sans appel réseau',
+    'le profil propose les goûts et les paramètres sans configuration serveur',
     (t) async {
       await open(t, server: 'https://sync.invalid');
-      expect(find.text('Configurer la synchronisation'), findsOneWidget);
-      expect(find.textContaining('sans compte'), findsOneWidget);
+      expect(find.text('Configurer la synchronisation'), findsNothing);
       expect(find.text('Se connecter'), findsNothing);
       expect(find.text('Créer un compte'), findsNothing);
       expect(find.text('42'), findsOneWidget);

@@ -139,7 +139,7 @@ class _PhoneIdentity extends ConsumerWidget {
                         const SizedBox(height: Space.xxs),
                         Text(
                           guest
-                              ? 'Profil local · Sur cet appareil'
+                              ? 'Suivi enregistré sur cet appareil'
                               : '@$pseudo',
                           style: text.bodyMedium?.copyWith(color: p.textHigh),
                         ),
@@ -237,42 +237,6 @@ class _PhoneStats extends StatelessWidget {
                 ],
               ),
             ),
-    );
-  }
-}
-
-class _GuestActions extends StatelessWidget {
-  const _GuestActions();
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
-            backgroundColor: p.galleryAccent,
-            minimumSize: const Size(0, 50),
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.sm,
-              vertical: Space.sm,
-            ),
-            textStyle: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          onPressed: () => context.push('/auth/register'),
-          icon: const Icon(Icons.cloud_outlined),
-          label: const Text('Créer un compte', textAlign: TextAlign.center),
-        ),
-        TextButton(
-          style: TextButton.styleFrom(
-            foregroundColor: p.galleryAccent,
-            minimumSize: const Size(0, 48),
-          ),
-          onPressed: () => context.push('/auth/login'),
-          child: const Text('Se connecter'),
-        ),
-      ],
     );
   }
 }

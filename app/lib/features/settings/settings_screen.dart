@@ -10,7 +10,6 @@ import '../../core/theme/appearance_controller.dart';
 import '../../shared/widgets/app_shell.dart';
 import '../../shared/widgets/clay/clay_surface.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
-import '../sync/sync_indicator.dart';
 import 'appearance_options.dart';
 import 'playback_cache.dart';
 import 'playback_settings_dialog.dart';
@@ -26,7 +25,7 @@ enum _Section {
   appearance('Apparence', Icons.palette_outlined),
   home('Accueil', Icons.view_carousel_outlined),
   accessibility('Accessibilité', Icons.accessibility_new_rounded),
-  account('Profil et synchronisation', Icons.person_outline_rounded);
+  profile('Profil', Icons.person_outline_rounded);
 
   const _Section(this.label, this.icon);
   final String label;
@@ -97,7 +96,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final guest = ref.watch(localOnlyProvider);
     final controller = ref.watch(appearanceControllerProvider);
     final text = Theme.of(context).textTheme;
     final width = MediaQuery.sizeOf(context).width;
@@ -219,8 +217,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ),
               _Group(
-                anchor: _anchors[_Section.account]!,
-                section: _Section.account,
+                anchor: _anchors[_Section.profile]!,
+                section: _Section.profile,
                 child: Column(
                   children: [
                     if (!wide)
@@ -231,20 +229,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     _Link(
                       icon: Icons.account_circle_outlined,
                       title: 'Mon profil',
-                      detail: guest
-                          ? 'Historique et statistiques sur cet appareil en mode invité'
-                          : 'Historique et statistiques de visionnage',
+                      detail: 'Historique et statistiques sur cet appareil',
                       onTap: () => AppShell.navigate(context, '/profile'),
                     ),
-                    if (!guest) ...[
-                      const Divider(height: Space.md),
-                      _Link(
-                        icon: Icons.cloud_outlined,
-                        title: 'Synchronisation',
-                        detail: 'Vérifier les modifications en attente',
-                        onTap: () => showSyncDialog(context),
-                      ),
-                    ],
                   ],
                 ),
               ),
@@ -288,7 +275,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             Text('Sur cet appareil', style: text.titleSmall),
                             const SizedBox(height: Space.xs),
                             for (final section in _Section.values.where(
-                              (s) => s != _Section.account,
+                              (s) => s != _Section.profile,
                             ))
                               _Link(
                                 icon: section.icon,
@@ -301,9 +288,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             const SizedBox(height: Space.xs),
                             ...shortcuts,
                             _Link(
-                              icon: _Section.account.icon,
-                              title: 'Profil et synchronisation',
-                              onTap: () => _jump(_Section.account),
+                              icon: _Section.profile.icon,
+                              title: _Section.profile.label,
+                              onTap: () => _jump(_Section.profile),
                               anchor: true,
                             ),
                           ],

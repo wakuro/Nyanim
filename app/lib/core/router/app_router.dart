@@ -4,9 +4,6 @@ import 'package:go_router/go_router.dart';
 
 import '../../domain/entities/anime.dart';
 import '../../domain/repositories/catalog_repository.dart';
-import '../../features/auth/login_screen.dart';
-import '../../features/auth/account_gateway.dart';
-import '../../features/auth/register_screen.dart';
 import '../../features/browse/browse_screen.dart';
 import '../../features/catalog/catalog_screen.dart';
 import '../../features/home/home_screen.dart';
@@ -22,36 +19,21 @@ import '../../features/simulcast/simulcast_screen.dart';
 import '../../shared/widgets/app_shell.dart';
 import '../di/providers.dart';
 
+final entryRouteProvider = Provider<String>((_) => '/home');
+
 final routerProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authStateProvider);
   final refresh = ValueNotifier(ref.read(needsOnboardingProvider));
   ref.listen(needsOnboardingProvider, (_, next) => refresh.value = next);
 
-  final entry = ref.watch(entryRouteProvider);
   final router = GoRouter(
-    initialLocation: entry.route,
-    initialExtra: entry.origin,
+    initialLocation: ref.watch(entryRouteProvider),
     refreshListenable: refresh,
-    redirect: (context, state) => resolveAuthRedirect(
-      isAuthenticated: authState,
+    redirect: (context, state) => resolveLocalRedirect(
       needsOnboarding: refresh.value,
       location: state.matchedLocation,
     ),
     routes: [
-      GoRoute(
-        path: '/auth/login',
-        builder: (context, state) =>
-            const AccountGateway(register: false, child: LoginScreen()),
-      ),
-      GoRoute(
-        path: '/auth/register',
-        builder: (context, state) => AccountGateway(
-          register: true,
-          child: RegisterScreen(
-            fromWelcome: state.extra == RegistrationOrigin.welcome,
-          ),
-        ),
-      ),
+      GoRoute(path: '/auth/:legacy', redirect: (_, _) => '/home'),
       GoRoute(
         path: '/onboarding/language',
         builder: (context, state) => const FirstRunScreen(),
@@ -191,29 +173,12 @@ Page<void> _shellPage(BuildContext context, GoRouterState state, Widget child) {
   );
 }
 
-/// Logique de redirection extraite de [routerProvider] pour être testable
-/// sans `BuildContext` ni `GoRouter`.
-///
-/// `needsOnboarding` vient de la connexion ou de l'inscription, puis est
-/// effacé à la fin de l'assistant. Un démarrage hors ligne n'attend pas l'API.
-String? resolveAuthRedirect({
-  required bool isAuthenticated,
+String? resolveLocalRedirect({
   required bool needsOnboarding,
   required String location,
 }) {
-  final atAuthGate = location == '/auth/login' || location == '/auth/register';
-  final atOnboarding = location.startsWith('/onboarding');
-
-  if (!isAuthenticated) {
-    if (needsOnboarding) {
-      return atAuthGate || location == '/onboarding/language'
-          ? null
-          : '/onboarding/language';
-    }
-    return atOnboarding ? '/home' : null;
+  if (needsOnboarding) {
+    return location == '/onboarding/language' ? null : '/onboarding/language';
   }
-  if (!needsOnboarding && atOnboarding) return '/home';
-  if (atAuthGate) return needsOnboarding ? '/onboarding/language' : '/home';
-  if (needsOnboarding && !atOnboarding) return '/onboarding/language';
-  return null;
+  return location.startsWith('/onboarding/') ? '/home' : null;
 }

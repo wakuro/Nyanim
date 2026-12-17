@@ -7,10 +7,9 @@ versions vidéo. Les requêtes vers
 ces fournisseurs nécessitent une connexion Internet. La bibliothèque, les
 reprises et les fiches déjà en cache restent consultables hors ligne.
 
-Dans **Profil → Synchroniser mes appareils**, connectez-vous pour retrouver
-votre suivi et vos plugins ailleurs. L'import du profil local demande une
-confirmation distincte. Vous pouvez le relancer sans dupliquer les sessions.
-La déconnexion rétablit le profil local.
+La bêta utilise exclusivement le profil local. Le premier lancement demande
+la langue et trois à cinq œuvres terminées. Les anciennes bases de comptes
+restent séparées. Aucune session de compte n’est restaurée au démarrage.
 
 ### Accueil et fiches
 
@@ -87,8 +86,8 @@ Une instance peut aussi être ajoutée par manifeste JSON :
 {"kind":"api","url":"https://api.exemple.fr"}
 ```
 
-Les manifestes ne téléchargent aucun code. Sur un nouvel appareil, une
-instance synchronisée sans adresse apparaît **À configurer**.
+Les manifestes ne téléchargent aucun code. Les adresses et les identifiants
+des API de lecture restent sur cet appareil.
 
 Nyaa.si est intégré et actif dès la première ouverture, sans formulaire.
 Sa désactivation et sa suppression sont respectées ; la réinstallation
@@ -272,7 +271,10 @@ La réinitialisation des réglages de lecture conserve les sources et le suivi.
 
 ---
 
-## Synchronisation côté client
+## Synchronisation côté client (désactivée dans la bêta)
+
+Les détails suivants documentent le protocole existant pour le développement.
+La bêta n’ouvre aucune session et ne lance pas l’ordonnanceur de synchronisation.
 
 Chaque couple serveur/compte a son fichier SQLite : bibliothèque,
 progressions, cache, outbox et curseur. Drift v10 reprend les identifiants
@@ -343,9 +345,8 @@ flutter analyze --no-pub
 flutter test --no-pub
 ```
 
-`flutter run` suffit pour démarrer en invité. Pour tester la synchronisation,
-`flutter run --dart-define=API_BASE_URL=http://localhost:8000` désigne le
-serveur **du compte**. Les API personnelles se configurent dans l'application.
+`flutter run` suffit pour démarrer avec le profil local. Les API personnelles
+de lecture se configurent dans **Paramètres → Sources et extensions**.
 
 Les archives desktop de CI contiennent Node et le moteur WebTorrent. Pour
 essayer la lecture depuis `flutter run` sur Mac ou Windows, ajoutez

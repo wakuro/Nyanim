@@ -285,39 +285,3 @@ class _Poster extends StatelessWidget {
     );
   }
 }
-
-class _Fan extends StatelessWidget {
-  const _Fan(this.cards);
-  final List<AnimeCard> cards;
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, c) {
-      final w = math.min(108.0, c.maxWidth * .31);
-      return SizedBox(
-        height: w * 1.5 + 84,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            for (final (i, side) in [(2, -1), (1, 1), (0, 0)])
-              Transform.translate(
-                offset: Offset(w * .76 * side, side == 0 ? -5 : 5),
-                child: Transform.rotate(
-                  angle: side * .155,
-                  child: Material(
-                    elevation: 8,
-                    borderRadius: BorderRadius.circular(14),
-                    clipBehavior: Clip.antiAlias,
-                    child: SizedBox(
-                      width: w,
-                      height: w * 1.5,
-                      child: _Poster(cards[i]),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      );
-    },
-  );
-}

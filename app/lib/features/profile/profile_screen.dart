@@ -47,7 +47,7 @@ class ProfileScreen extends ConsumerWidget {
     final config = ref.watch(appConfigProvider);
     final compte = guest ? null : ref.watch(currentUserProvider);
     final pseudo = compte == null
-        ? 'Invité'
+        ? 'Profil local'
         : compte.hasError
         ? 'indisponible'
         : compte.valueOrNull == null
@@ -139,10 +139,7 @@ class ProfileScreen extends ConsumerWidget {
                       time: _Statistiques._duree(secondes),
                     ),
                   const SizedBox(height: Space.md),
-                  if (guest)
-                    const _GuestActions()
-                  else if (!config.demo)
-                    const _AccountActions(),
+                  if (!guest && !config.demo) const _AccountActions(),
                   const ProfileActivity(),
                   const _ProfileLinks(),
                   const SizedBox(height: Space.md),
@@ -214,7 +211,6 @@ class ProfileScreen extends ConsumerWidget {
                       loading: compte?.isLoading ?? false,
                       guest: guest,
                       demo: config.demo,
-                      serverConfigured: config.hasAccountServer,
                       couvertures: _couvertures(etats, index),
                       titres: etats.length,
                       favoris: etats.where((s) => s.isFavorite).length,
@@ -356,7 +352,6 @@ class _Identite extends StatelessWidget {
     required this.loading,
     required this.guest,
     required this.demo,
-    required this.serverConfigured,
     required this.couvertures,
     required this.titres,
     required this.favoris,
@@ -367,7 +362,6 @@ class _Identite extends StatelessWidget {
   final bool loading;
   final bool guest;
   final bool demo;
-  final bool serverConfigured;
   final List<String> couvertures;
   final int titres;
   final int favoris;
@@ -412,12 +406,18 @@ class _Identite extends StatelessWidget {
                       border: Border.all(color: p.canvas, width: 4),
                     ),
                     alignment: Alignment.center,
-                    child: Text(
-                      pseudo.substring(0, 1).toUpperCase(),
-                      style: theme.textTheme.displaySmall?.copyWith(
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
+                    child: guest
+                        ? Icon(
+                            Icons.person_outline_rounded,
+                            size: 42,
+                            color: theme.colorScheme.primary,
+                          )
+                        : Text(
+                            pseudo.substring(0, 1).toUpperCase(),
+                            style: theme.textTheme.displaySmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
                   ),
                 ),
                 Transform.translate(
@@ -426,10 +426,7 @@ class _Identite extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (guest)
-                        Text(
-                          'Mode invité',
-                          style: theme.textTheme.headlineSmall,
-                        )
+                        Text('Mon profil', style: theme.textTheme.headlineSmall)
                       else
                         Text(
                           loading ? '…' : pseudo,
@@ -439,7 +436,7 @@ class _Identite extends StatelessWidget {
                         ),
                       Text(
                         guest
-                            ? 'Votre suivi et vos plugins sont enregistrés sur cet appareil, sans compte.'
+                            ? 'Votre suivi et vos plugins sont enregistrés sur cet appareil.'
                             : '@$pseudo',
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: guest ? p.textMid : p.textLow,
@@ -461,32 +458,10 @@ class _Identite extends StatelessWidget {
                             valeur: favoris,
                             libelle: favoris == 1 ? 'favori' : 'favoris',
                           ),
-                          if (guest && !serverConfigured && !demo)
-                            ClayButton(
-                              label: 'Configurer la synchronisation',
-                              icon: Icons.cloud_outlined,
-                              wrapLabel: true,
-                              onPressed: () => context.push('/auth/login'),
-                            ),
-                          if (guest && serverConfigured) ...[
-                            ClayButton(
-                              label: 'Se connecter',
-                              icon: Icons.login_rounded,
-                              variant: ClayVariant.primary,
-                              wrapLabel: true,
-                              onPressed: () => context.push('/auth/login'),
-                            ),
-                            ClayButton(
-                              label: 'Créer un compte',
-                              icon: Icons.person_add_outlined,
-                              wrapLabel: true,
-                              onPressed: () => context.push('/auth/register'),
-                            ),
-                          ],
                           ClayButton(
                             label: 'Mes goûts',
                             icon: Icons.favorite_border_rounded,
-                            variant: guest && !serverConfigured
+                            variant: guest
                                 ? ClayVariant.primary
                                 : ClayVariant.soft,
                             wrapLabel: true,

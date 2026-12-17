@@ -9,7 +9,6 @@ import '../../shared/widgets/clay/clay_button.dart';
 import '../../shared/widgets/clay/clay_field.dart';
 import '../../shared/widgets/clay/clay_surface.dart';
 import '../../shared/widgets/spatial/ambient_backdrop.dart';
-import 'account_gateway.dart';
 
 class AuthForm extends StatefulWidget {
   const AuthForm({
@@ -209,7 +208,6 @@ class _AuthFormState extends State<AuthForm> {
           'Le compte est facultatif. Il synchronise votre suivi et vos plugins entre vos appareils. Vous pourrez importer votre profil local après la connexion.',
           style: text.bodyMedium,
         ),
-        AccountGateway.serverButton(context, busy: busy),
         const SizedBox(height: Space.lg),
         if (register) ...[
           ClayTextField(

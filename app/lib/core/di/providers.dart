@@ -23,24 +23,9 @@ import '../../domain/repositories/settings_repository.dart';
 import '../../domain/repositories/sync_repository.dart';
 import '../config/app_config.dart';
 
-final accountServerProvider = StateProvider<String?>((ref) => null);
-final appConfigProvider = Provider<AppConfig>((ref) {
-  final config = AppConfig.fromEnvironment();
-  final url = ref.watch(accountServerProvider);
-  return url == null ? config : config.withServer(url);
-});
-
-enum RegistrationOrigin { welcome }
-
-typedef AccountEntry = ({String route, RegistrationOrigin? origin});
-final entryRouteProvider = Provider<AccountEntry>(
-  (_) => (route: '/home', origin: null),
+final appConfigProvider = Provider<AppConfig>(
+  (_) => AppConfig.fromEnvironment(),
 );
-final selectAccountServerProvider =
-    Provider<void Function(String, AccountEntry)>(
-      (ref) =>
-          (url, route) => ref.read(accountServerProvider.notifier).state = url,
-    );
 
 final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {
   return const FlutterSecureStorage(
@@ -226,17 +211,10 @@ final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
   return LocalSettingsRepository(ref.watch(profileKeyProvider));
 });
 
-/// État d'authentification observé par la garde du router
-/// (`core/router/app_router.dart`).
 final authStateProvider = Provider<bool>((ref) {
   return ref.watch(appConfigProvider).demo ||
       ref.watch(accountSessionProvider) != null;
 });
 
-/// Pont éphémère entre le résultat de connexion/inscription
-/// (`needs_onboarding` renvoyé par le serveur) et la redirection du router
-/// (`core/router/app_router.dart`). Remis à `false` par
-/// `OnboardingController.submit()` une fois les préférences enregistrées.
-final needsOnboardingProvider = StateProvider<bool>((ref) {
-  return ref.watch(accountSessionProvider)?.needsOnboarding ?? false;
-});
+/// Initialisé avant l'ouverture du catalogue, effacé après l'enregistrement.
+final needsOnboardingProvider = StateProvider<bool>((_) => false);

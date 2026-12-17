@@ -2,22 +2,22 @@
   <img src="app/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png" width="96" alt="">
 </p>
 <h1 align="center">Nyanim</h1>
-<p align="center">Des animés et des films d’animation en VOSTFR ou en VF.<br>Ta bibliothèque et tes reprises restent sur ton appareil, sans compte.</p>
+<p align="center"><strong>Bêta 0.5.0 en préparation</strong><br>Découvre des animés et des films d’animation en VOSTFR ou en VF, puis reprends ta lecture là où tu l’as laissée.</p>
 <p align="center">
-  <a href="#installer-nyanim-sur-mac">Installer sur Mac</a> ·
-  <a href="https://github.com/wakuro/Nyanim/actions/workflows/build-macos.yml">Builds macOS</a> ·
+  <a href="#essayer-la-bêta">Essayer la bêta</a> ·
+  <a href="CHANGELOG.md">Historique des versions</a> ·
   <a href="app/README.md#mise-en-route">Compiler l’application</a>
 </p>
 
 ![Accueil de Nyanim avec le film No Game No Life Zero](docs/images/accueil.jpg)
 
-## Au premier lancement
+## Un profil sur ton appareil
+
+Nyanim conserve ta bibliothèque, ton historique, tes reprises et tes préférences sur l’appareil que tu utilises. **La bêta fonctionne sans compte.** Elle ne propose ni inscription ni synchronisation entre appareils. Aucune adresse de serveur n’est à saisir.
 
 Choisis la **VOSTFR** ou la **VF**, puis sélectionne **trois à cinq œuvres que tu as déjà vues et aimées**. Dix-huit affiches sont disponibles hors ligne. La recherche complète cette sélection avec les titres du catalogue. Ces choix personnalisent tes recommandations et rejoignent les œuvres terminées de ta bibliothèque sans modifier ton temps de visionnage ni écraser une reprise. Si tu as déjà un profil sur cet appareil, tu retrouves directement ton accueil.
 
-![Langue de lecture, choix des œuvres et compte facultatif sur téléphone](docs/images/premier-lancement.jpg)
-
-Tu peux **continuer sans compte**. Pour retrouver ton suivi sur plusieurs appareils, indique l’adresse HTTPS de ton [serveur de compte Nyanim](SERVER.md#comment-les-applications-se-connectent) au premier lancement ou depuis ton profil. Aucun serveur public n’est configuré par défaut. [Voir le premier lancement sur Mac](docs/images/premier-lancement-mac.jpg).
+Appuie sur **Terminer** pour ouvrir l’accueil. Tu peux modifier tes choix depuis **Mon profil**. Nyaa.si est déjà activé. Si tu utilises une API personnelle pour la lecture, ajoute-la dans **Paramètres → Sources et extensions**.
 
 ## Qu’est-ce que je regarde ce soir ?
 
@@ -43,19 +43,22 @@ Dès que **Passer le générique de fin** apparaît, l’épisode ou le film est
 
 ## Ma bibliothèque
 
-Garde les films à voir pour plus tard, filtre tes favoris ou retrouve une série en cours. Sous chaque affiche, la barre indique ta progression dans la saison. Tu peux aussi corriger un titre, changer une affiche ou choisir un autre fond depuis la fiche.
+Garde les films à voir pour plus tard, filtre tes favoris ou retrouve une série en cours. Pour les séries regroupées, la progression tient compte des saisons connues. Tu peux aussi corriger un titre, changer une affiche ou choisir un autre fond depuis la fiche.
 
 ![Bibliothèque de Nyanim avec les filtres séries, films et favoris et la progression sous les affiches](docs/images/bibliotheque.jpg)
 
-## Installer Nyanim sur Mac
+## Essayer la bêta
 
-La version de test fonctionne sur **Mac Apple Silicon, à partir de macOS 12**.
+La première série d’archives **0.5.0** est en préparation. Lorsqu’elle sera disponible, ouvre [Nyanim bêta dans GitHub Actions](https://github.com/wakuro/Nyanim/actions/workflows/beta.yml) et consulte les fichiers de la section **Artifacts**. GitHub peut demander une connexion pour les télécharger.
 
-1. Ouvre les [builds macOS](https://github.com/wakuro/Nyanim/actions/workflows/build-macos.yml?query=branch%3Amain+status%3Asuccess) et sélectionne la dernière compilation réussie.
-2. Dans **Artifacts**, télécharge `Nyanim-<version>-macOS.zip`. GitHub demande une connexion pour télécharger les archives de test.
-3. Décompresse l’archive et glisse **Nyanim.app** dans **Applications**. Si macOS bloque l’ouverture, consulte le [guide d’Apple](https://support.apple.com/fr-fr/102445).
+| Plateforme | Installation prévue |
+| --- | --- |
+| macOS 12 ou plus récent, Apple Silicon | Décompresse le ZIP puis glisse `Nyanim.app` dans Applications. La signature de test est locale. Consulte le [guide d’Apple](https://support.apple.com/fr-fr/102445) si macOS bloque l’ouverture. |
+| Windows x64 | Extrais le dossier complet puis lance `Nyanim.exe` en gardant les fichiers voisins. |
+| Android ARM64 | Extrais l’APK et ouvre-le sur ton téléphone. La signature des versions de test peut varier. Si Android refuse une mise à jour, désinstaller l’ancienne application efface le profil local. |
+| iOS | Le ZIP contient une application non signée destinée aux tests de développement. L’installation sur iPhone nécessite une signature Apple avec Xcode. |
 
-Au premier lancement, le profil invité est prêt. Nyaa.si et le moteur de lecture sont inclus. Une connexion Internet est nécessaire pour découvrir les titres et lancer une vidéo. La lecture locale utilise le réseau pair à pair et peut partager des données avec d’autres utilisateurs.
+Internet est nécessaire pour consulter les nouveautés et lancer une vidéo. La lecture intégrée utilise le réseau pair à pair. Les autres pairs voient ton adresse IP et les échanges peuvent consommer des données mobiles.
 
 ## Nyanim sur téléphone
 
@@ -63,22 +66,15 @@ Au premier lancement, le profil invité est prêt. Nyaa.si et le moteur de lectu
 
 Sur téléphone, balaie les affiches ou touche celle d’à côté pour la centrer. Touche l’affiche centrale pour ouvrir la fiche. Un appui long sur **Ma liste** permet de changer le statut ou d’ajouter un favori. Les onglets **Accueil**, **Explorer**, **Planning** et **Bibliothèque** restent en bas de l’écran.
 
-![Fiche, Explorer, Planning, Bibliothèque et Profil sur téléphone, avec des données de démonstration](docs/images/plein-cadre.jpg)
-
 Depuis la fiche, fais défiler les épisodes de la saison. Dans **Explorer**, filtre par genre ou par format. Le **Planning** distingue les horaires estimés. Retrouve tes séries et tes films dans **Bibliothèque**, et ton historique en touchant l’icône du profil depuis l’accueil.
 
-Sur Android ARM64 et iPhone, le lecteur intégré utilise le réseau pair à pair. Les autres pairs voient ton adresse IP et la lecture peut consommer beaucoup de données mobiles. Une API personnelle reste facultative. Touche la vidéo pour afficher les commandes, touche deux fois à gauche ou à droite pour reculer ou avancer de dix secondes. Le geste de retour te ramène à l’écran précédent.
+Touche la vidéo pour afficher les commandes. Touche deux fois à gauche ou à droite pour reculer ou avancer de dix secondes. Le geste de retour te ramène à l’écran précédent.
 
-**Android ARM64 :** [télécharge la dernière version de test](https://nightly.link/wakuro/Nyanim/workflows/build-mobile.yml/main/Nyanim-1.0.2-Android-arm64.zip), extrais le fichier `.apk` du ZIP et ouvre-le sur ton téléphone. L’APK utilise une clé de test temporaire : pour conserver les données locales entre mises à jour, compile avec la même clé.
+## Participer aux tests
 
-**iPhone :** les [compilations mobiles](https://github.com/wakuro/Nyanim/actions/workflows/build-mobile.yml) vérifient la version iOS sans signature. L’installation sur iPhone nécessite une signature dans Xcode.
-
-## Autres plateformes et documentation
-
-Le client Windows prend aussi en charge la lecture locale.
+Pour [signaler un problème](https://github.com/wakuro/Nyanim/issues), précise la version, ton appareil et les étapes pour le reproduire. Pour un souci de fiche ou de lecture, ajoute le titre, la saison, l’épisode et la langue choisie.
 
 - [Compiler le client Flutter et lancer les tests](app/README.md#mise-en-route)
-- [Héberger une API personnelle ou synchroniser le suivi entre appareils](SERVER.md)
-- [Administrer le serveur](docs/ADMIN_GUIDE.md) et [comprendre la synchronisation](contracts/sync-protocol.md)
+- [Héberger une API personnelle de lecture](SERVER.md)
 
 Les fiches s’appuient sur [AniList](https://anilist.co/), [ani.zip](https://ani.zip/), [Fribb/anime-lists](https://github.com/Fribb/anime-lists), [TMDB](https://www.themoviedb.org/) et [TheTVDB](https://thetvdb.com/). Les visuels appartiennent à leurs ayants droit respectifs.

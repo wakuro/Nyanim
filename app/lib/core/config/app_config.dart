@@ -4,9 +4,8 @@ enum AppEnvironment { dev, prod }
 
 /// Configuration figée à la compilation via `--dart-define`.
 ///
-/// Le build autonome n'a pas de serveur de compte par défaut.
-/// Pour tester la synchronisation avec une pile locale, utiliser
-/// `--dart-define=API_BASE_URL=http://localhost:8000`.
+/// La bêta utilise uniquement le profil local. Les sources de lecture
+/// personnelles créent chacune leur propre configuration.
 class AppConfig {
   const AppConfig({
     required this.apiBaseUrl,
@@ -15,10 +14,6 @@ class AppConfig {
   });
 
   factory AppConfig.fromEnvironment() {
-    const apiBaseUrl = String.fromEnvironment(
-      'API_BASE_URL',
-      defaultValue: 'https://sync.invalid',
-    );
     const envName = String.fromEnvironment(
       'APP_ENV',
       defaultValue: kReleaseMode ? 'prod' : 'dev',
@@ -27,7 +22,7 @@ class AppConfig {
     // Sert à travailler l'interface sans lancer la pile serveur.
     const demo = bool.fromEnvironment('DEMO');
     return AppConfig(
-      apiBaseUrl: apiBaseUrl,
+      apiBaseUrl: 'https://sync.invalid',
       environment: envName == 'prod' ? AppEnvironment.prod : AppEnvironment.dev,
       demo: demo,
     );
@@ -35,17 +30,6 @@ class AppConfig {
 
   final String apiBaseUrl;
   final AppEnvironment environment;
-
-  bool get hasAccountServer {
-    final uri = Uri.tryParse(apiBaseUrl);
-    return uri != null &&
-        uri.host.isNotEmpty &&
-        !uri.host.endsWith('.invalid') &&
-        (uri.scheme == 'https' || uri.scheme == 'http');
-  }
-
-  AppConfig withServer(String url) =>
-      AppConfig(apiBaseUrl: url, environment: environment, demo: demo);
 
   /// Mode maquette : catalogue en mémoire, authentification factice, aucune
   /// connexion temps réel. Jamais activé dans une compilation de production.

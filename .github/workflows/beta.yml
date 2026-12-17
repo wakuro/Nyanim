@@ -1,0 +1,46 @@
+name: Nyanim bêta
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v0.*.*-beta']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      name: ${{ steps.read.outputs.name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: read
+        name: Vérifier la version commune aux quatre plateformes
+        run: |
+          value=$(awk '/^version:/ {print $2}' app/pubspec.yaml)
+          [[ "$value" =~ ^(0\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)$ ]]
+          name=${BASH_REMATCH[1]}
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$name-beta"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "Nyanim bêta $value · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    needs: version
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      version: ${{ needs.version.outputs.name }}
+  windows:
+    needs: version
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      version: ${{ needs.version.outputs.name }}
+  mobile:
+    needs: version
+    uses: ./.github/workflows/build-mobile.yml
+    with:
+      version: ${{ needs.version.outputs.name }}

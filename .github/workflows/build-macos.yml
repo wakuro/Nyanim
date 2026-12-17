@@ -1,16 +1,10 @@
 name: Build macOS
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       version:
-        description: Version de Nyanim
-        default: '1.0.2'
-        type: string
-      build_number:
-        description: Numéro de build (facultatif)
+        required: true
         type: string
 
 permissions:
@@ -25,8 +19,7 @@ jobs:
       run:
         working-directory: app
     env:
-      VERSION: ${{ inputs.version || '1.0.2' }}
-      BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
+      VERSION: ${{ inputs.version }}
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
@@ -85,12 +78,8 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: dart run build_runner build
       - run: flutter test --no-pub
-      - name: Contrôler les numéros de version
-        run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
       - name: Compiler la version Release
-        run: flutter build macos --release --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER"
+        run: flutter build macos --release --no-pub
       - name: Embarquer WebTorrent et signer l’application ad hoc
         run: |
           NYANIM_TEST_RUNTIME="$NYANIM_STREAMER_DIR" flutter test --no-pub test/data/local_torrent_engine_test.dart
@@ -102,7 +91,7 @@ jobs:
           bundle=build/macos/Build/Products/Release/Nyanim.app
           plist="$bundle/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$BUILD_NUMBER"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$(awk -F+ '/^version:/ {print $2}' pubspec.yaml)"
           helper="$bundle/Contents/Helpers/nyanim-node-arm64"
           for asset in assets/welcome/*.webp; do
             test -s "$bundle/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/$asset"

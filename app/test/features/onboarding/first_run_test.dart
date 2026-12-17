@@ -9,8 +9,6 @@ import 'package:anima/domain/repositories/catalog_repository.dart';
 import 'package:anima/features/home/home_controller.dart';
 import 'package:anima/features/library/library_screen.dart';
 import 'package:anima/features/onboarding/first_run.dart';
-import 'package:anima/features/auth/account_gateway.dart';
-import 'package:anima/features/auth/register_screen.dart';
 import 'package:anima/main.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
@@ -24,13 +22,30 @@ class _Catalog extends Mock implements CatalogRepository {}
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   testWidgets(
-    'depuis une installation neuve : refus d’une adresse invalide, puis ouverture de l’inscription sur le serveur choisi',
+    'un ancien serveur ne restaure aucune session et le parcours reste local',
     (t) async {
+      SharedPreferences.setMockInitialValues({
+        'account.server': 'https://ancien.example.org',
+      });
       FlutterSecureStorage.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       await FirstRunStore.requiredFor(prefs, existing: false);
-      await t.pumpWidget(const ProviderScope(child: NyanimApp()));
+      final db = AppDatabase.inMemory();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            homeRefreshProvider.overrideWith((_) async {}),
+          ],
+          child: const NyanimApp(),
+        ),
+      );
       await t.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        t.element(find.byType(NyanimApp)),
+        listen: false,
+      );
+      expect(container.exists(sessionChangesProvider), isFalse);
       expect(find.byType(FirstRunScreen), findsOneWidget);
       Future<void> tap(Finder f) async {
         await Scrollable.ensureVisible(t.element(f), alignment: .5);
@@ -43,38 +58,15 @@ void main() {
       for (final id in starterCards.keys.take(3)) {
         await tap(find.byKey(ValueKey(id)));
       }
-      await tap(find.text('Continuer'));
-      await tap(find.text('Créer un compte'));
-      expect(find.byType(AccountGateway), findsOneWidget);
-      await t.enterText(find.byType(TextField), 'http://host.example.org');
-      await tap(find.text('Utiliser ce serveur'));
-      expect(find.byType(RegisterScreen), findsNothing);
-      await t.enterText(find.byType(TextField), 'https://host.example.org/');
-      await tap(find.text('Utiliser ce serveur'));
-      expect(find.byType(RegisterScreen), findsOneWidget);
-      expect(
-        t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-        isTrue,
-      );
-      final scope = ProviderScope.containerOf(
-        t.element(find.byType(RegisterScreen)),
-      );
-      expect(
-        scope.read(appConfigProvider).apiBaseUrl,
-        'https://host.example.org',
-      );
-      expect(scope.read(needsOnboardingProvider), isFalse);
+      await tap(find.text('Terminer'));
+      expect(container.read(routerProvider).state.uri.path, '/home');
+      expect(container.read(profileKeyProvider), guestDatabaseFile);
+      expect(container.read(accountSessionProvider), isNull);
+      expect(find.textContaining('compte'), findsNothing);
       expect(await FirstRunStore.requiredFor(prefs, existing: true), isFalse);
-      await tap(find.text('https://host.example.org'));
-      await t.enterText(find.byType(TextField), 'https://other.example.org');
-      await tap(find.text('Utiliser ce serveur'));
-      expect(find.text('https://other.example.org'), findsOneWidget);
-      expect(
-        t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-        isFalse,
-      );
-      expect(prefs.getString('account.server'), 'https://other.example.org');
       await t.pumpWidget(const SizedBox());
+      await t.pump(Duration.zero);
+      await db.close();
     },
   );
   test('une installation existante est dispensée, un démarrage interrompu reprend même après création du cache', () async {
@@ -84,16 +76,11 @@ void main() {
     expect(await FirstRunStore.requiredFor(prefs, existing: false), isTrue);
     expect(await FirstRunStore.requiredFor(prefs, existing: true), isTrue);
     expect(
-      resolveAuthRedirect(
-        isAuthenticated: false,
-        needsOnboarding: true,
-        location: '/home',
-      ),
+      resolveLocalRedirect(needsOnboarding: true, location: '/home'),
       '/onboarding/language',
     );
     expect(
-      resolveAuthRedirect(
-        isAuthenticated: false,
+      resolveLocalRedirect(
         needsOnboarding: true,
         location: '/onboarding/language',
       ),
@@ -213,14 +200,14 @@ void main() {
         await t.pump();
         expect(find.byKey(const ValueKey('anilist:154587')), findsNothing);
         await tap(find.byKey(const ValueKey('anilist:21519')));
-        await tap(find.text('Continuer'));
+        expect(find.text('Terminer'), findsOneWidget);
         await tap(
           size.width >= 900 ? find.text('Retour') : find.byTooltip('Retour'),
         );
-        expect(find.text('3 œuvres choisies'), findsOneWidget);
         await tap(find.text('Continuer'));
+        expect(find.text('3 œuvres choisies'), findsOneWidget);
         expect(await db.select(db.animeStates).get(), isEmpty);
-        await tap(find.text('Continuer sans compte'));
+        await tap(find.text('Terminer'));
         final states = await db.select(db.animeStates).get();
         expect(
           states.map((s) => s.animeId),

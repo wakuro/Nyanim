@@ -20,7 +20,7 @@ void main() {
     addTearDown(t.view.reset);
     final container = ProviderContainer(
       overrides: [
-        entryRouteProvider.overrideWithValue((route: '/profile', origin: null)),
+        entryRouteProvider.overrideWithValue('/profile'),
         libraryProvider.overrideWith((_) => Stream.value([])),
         libraryCardsProvider.overrideWith((_) => Stream.value({})),
         continueWatchingProvider.overrideWith((_) => Stream.value([])),
@@ -38,6 +38,8 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Paramètres'));
     await t.pumpAndSettle();
+    expect(find.textContaining('synchronisation'), findsNothing);
+    expect(find.text('Synchronisation'), findsNothing);
     await t.ensureVisible(find.text('Réglages avancés'));
     await t.pumpAndSettle();
     await t.tap(find.text('Réglages avancés'));
@@ -62,10 +64,7 @@ void main() {
     addTearDown(t.view.reset);
     final container = ProviderContainer(
       overrides: [
-        entryRouteProvider.overrideWithValue((
-          route: '/settings',
-          origin: null,
-        )),
+        entryRouteProvider.overrideWithValue('/settings'),
         homeRefreshProvider.overrideWith((_) async {}),
         browseIndexProvider.overrideWith((_) => Stream.value({})),
       ],
@@ -102,113 +101,33 @@ void main() {
     expect(router.state.uri.path, '/settings');
   });
 
-  group('resolveAuthRedirect', () {
-    test('le visiteur accède directement à l’accueil', () {
-      expect(
-        resolveAuthRedirect(
-          isAuthenticated: false,
-          needsOnboarding: false,
-          location: '/home',
-        ),
-        isNull,
-      );
-    });
-
-    test('non authentifié sur la connexion -> aucune redirection', () {
-      expect(
-        resolveAuthRedirect(
-          isAuthenticated: false,
-          needsOnboarding: false,
-          location: '/auth/login',
-        ),
-        isNull,
-      );
-    });
-
-    test('non authentifié sur l\'inscription -> aucune redirection', () {
-      expect(
-        resolveAuthRedirect(
-          isAuthenticated: false,
-          needsOnboarding: false,
-          location: '/auth/register',
-        ),
-        isNull,
-      );
-    });
-
-    test('authentifié sur la connexion sans onboarding requis -> accueil', () {
-      expect(
-        resolveAuthRedirect(
-          isAuthenticated: true,
-          needsOnboarding: false,
-          location: '/auth/login',
-        ),
-        '/home',
-      );
-    });
-
-    test(
-      'authentifié sur la connexion avec onboarding requis -> onboarding',
-      () {
-        expect(
-          resolveAuthRedirect(
-            isAuthenticated: true,
-            needsOnboarding: true,
-            location: '/auth/login',
-          ),
-          '/onboarding/language',
+  for (final first in [true, false]) {
+    for (final path in [
+      '/auth/login',
+      '/auth/register',
+      '/onboarding/quality',
+      '/home',
+    ]) {
+      testWidgets('Ouverture de $path avec premier lancement = $first', (
+        t,
+      ) async {
+        final container = ProviderContainer(
+          overrides: [
+            entryRouteProvider.overrideWithValue(path),
+            needsOnboardingProvider.overrideWith((_) => first),
+          ],
         );
-      },
-    );
-
-    test(
-      'authentifié sur l\'inscription avec onboarding requis -> onboarding',
-      () {
-        expect(
-          resolveAuthRedirect(
-            isAuthenticated: true,
-            needsOnboarding: true,
-            location: '/auth/register',
-          ),
-          '/onboarding/language',
-        );
-      },
-    );
-
-    test('authentifié ailleurs avec onboarding requis -> onboarding', () {
-      expect(
-        resolveAuthRedirect(
-          isAuthenticated: true,
-          needsOnboarding: true,
-          location: '/home',
-        ),
-        '/onboarding/language',
-      );
-    });
-
-    test('authentifié déjà dans l\'onboarding avec onboarding requis -> aucune redirection', () {
-      expect(
-        resolveAuthRedirect(
-          isAuthenticated: true,
-          needsOnboarding: true,
-          location: '/onboarding/quality',
-        ),
-        isNull,
-      );
-    });
-
-    test(
-      'authentifié sans onboarding requis ailleurs -> aucune redirection',
-      () {
-        expect(
-          resolveAuthRedirect(
-            isAuthenticated: true,
-            needsOnboarding: false,
-            location: '/home',
-          ),
-          isNull,
-        );
-      },
-    );
-  });
+        addTearDown(container.dispose);
+        final router = container.read(routerProvider);
+        await t.pumpWidget(const SizedBox.shrink());
+        final parsed = await router.routeInformationParser
+            .parseRouteInformationWithDependencies(
+              router.routeInformationProvider.value,
+              t.element(find.byType(SizedBox)),
+            );
+        expect(parsed.uri.path, first ? '/onboarding/language' : '/home');
+        expect(parsed.error, isNull);
+      });
+    }
+  }
 }

@@ -1,7 +1,8 @@
 # Héberger le serveur Nyanim
 
-Ce guide concerne la synchronisation entre appareils et l’hébergement d’une API personnelle.
-Pour utiliser [Nyanim](README.md) en invité sur Mac, il suffit d’installer l’application.
+Ce guide concerne l’hébergement d’une API personnelle et les tests du serveur.
+La [bêta de Nyanim](README.md) utilise un profil local. Les fonctions de
+synchronisation décrites ici sont réservées aux tests du serveur.
 Toutes les commandes ci-dessous se lancent depuis la racine du dépôt.
 
 ```
@@ -145,8 +146,8 @@ SSL*. NPM renouvellera seul.
 
 ### 6. Devenir administrateur
 
-Crée un compte normalement depuis l'application, puis promeus-le en une
-commande :
+Pour promouvoir un compte existant sur ton instance de développement, utilise
+la commande suivante.
 
 ```bash
 make promote-admin email=toi@exemple.com
@@ -174,24 +175,10 @@ migration après un `git pull`.
 
 ## Comment les applications se connectent
 
-L’archive publique utilise le profil invité par défaut. Au premier lancement
-ou depuis le profil, choisis la création de compte ou la connexion et saisis
-l’origine HTTPS du serveur, par exemple `https://api.example.org`, sans chemin.
-L’adresse est mémorisée sur l’appareil et modifiable depuis le formulaire.
-Tu peux aussi fixer le serveur à la compilation avec
-`--dart-define=API_BASE_URL=https://api.example.org`.
-Le [protocole de synchronisation](contracts/sync-protocol.md) permet de retrouver
-le suivi et les plugins sur les appareils connectés au même compte.
-
-À l’inscription, une case permet de reprendre la langue et les coups de cœur
-du profil invité. Elle est cochée à la suite du premier démarrage et décochée
-si tu changes de serveur ou crées un compte plus tard. Le serveur conserve
-trois à cinq identifiants d’œuvres dans `initial_likes`. Sur un nouvel appareil,
-Nyanim les récupère via `/api/onboarding/status`. Si une ancienne version du
-serveur refuse ce champ, seule la langue lui est envoyée au second essai et
-tes goûts restent sur l’appareil. Un profil déjà configuré conserve ses choix
-locaux. L’import de la bibliothèque invitée reste une action distincte.
-Les API personnelles de lecture se configurent dans l’application.
+Pour la lecture, ajoute une API personnelle dans **Paramètres → Sources et
+extensions**. Ses identifiants sont propres à cette source. Elle ne synchronise
+pas la bibliothèque du profil local. Le [protocole de synchronisation](contracts/sync-protocol.md)
+reste documenté pour les essais côté serveur.
 
 Le test `tests/integration/test_portable_endpoint.py::test_new_account_resumes_on_another_device`
 exerce l’inscription, les préférences, la reprise à 12 min 34 s et les plugins

@@ -110,8 +110,6 @@ Future<GoRouter> open(
         builder: (_, _) => const Scaffold(body: ProfileScreen()),
       ),
       for (final path in [
-        '/auth/register',
-        '/auth/login',
         '/settings',
         '/settings/taste',
         '/player/:id',
@@ -212,7 +210,9 @@ void main() {
     ) async {
       final router = await open(t, size, profile: true, scale: scale);
       expect(t.getTopLeft(find.text('Mon profil')).dy, lessThan(32));
-      expect(find.text('Invité'), findsOneWidget);
+      expect(find.text('Profil local'), findsOneWidget);
+      expect(find.text('Créer un compte'), findsNothing);
+      expect(find.text('Se connecter'), findsNothing);
       expect(find.byIcon(Icons.person_outline_rounded), findsOneWidget);
       expect(
         find.byWidgetPredicate(
@@ -224,8 +224,6 @@ void main() {
         expect(find.text(label), findsOneWidget);
       }
       for (final (label, path) in [
-        ('Créer un compte', '/auth/register'),
-        ('Se connecter', '/auth/login'),
         ('Aube · S2 E3', '/player/ep-a?animeId=a'),
         ('Mes goûts', '/settings/taste'),
       ]) {
